@@ -1,7 +1,7 @@
 import { connect } from 'cloudflare:sockets';
 
 let userID = '君卡';
-let proxyIP = 'cf.junkatz.com';
+let proxyIP = '';
 //let sub = '';
 let subConverter = atob('U3ViQXBpLkNtbGlVc3NzUy5OZXQ=');
 let subConfig = atob('aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0FDTDRTU1IvQUNMNFNTUi9tYXN0ZXIvQ2xhc2gvY29uZmlnL0FDTDRTU1JfT25saW5lX01pbmlfTXVsdGlNb2RlLmluaQ==');
@@ -49,8 +49,8 @@ let allowInsecure = '&allowInsecure=1';
 // ===== 统一地区锁定中心配置（导入失败修复版 v2） =====
 // 只需把下面地址替换成你部署好的“地区锁定中心 Worker”地址一次，
 // 以后使用这份模板部署的所有节点项目都不需要绑定 KV 或 D1。
-const 默认地区锁定中心地址 = 'https://jdsq.junkatz.com/';
-const 默认地区锁定中心密钥 = '1c6347178d3d1cc123854d0fb257dab91eae2bd8b370c9fd3749d0b7956bf0b7';
+const 默认地区锁定中心地址 = '';
+const 默认地区锁定中心密钥 = '';
 // ===== 统一地区锁定中心配置结束 =====
 
 // 到期时间控制
