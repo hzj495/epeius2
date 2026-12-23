@@ -1,7 +1,200 @@
 import { connect } from 'cloudflare:sockets';
 
-let userID = '';
-let proxyIP = '';
+export default {
+    fetch(request, env, ctx) {
+        return createRequestWorker().fetch(request, env, ctx);
+    }
+};
+
+const cmad = decodeURIComponent(atob('dGVsZWdyYW0lMjAlRTQlQkElQTQlRTYlQjUlODElRTclQkUlQTQlMjAlRTYlOEElODAlRTYlOUMlQUYlRTUlQTQlQTclRTQlQkQlQUMlN0UlRTUlOUMlQTglRTclQkElQkYlRTUlOEYlOTElRTclODklOEMhJTNDYnIlM0UKJTNDYSUyMGhyZWYlM0QlMjdodHRwcyUzQSUyRiUyRnQubWUlMkZDTUxpdXNzc3MlMjclM0VodHRwcyUzQSUyRiUyRnQubWUlMkZDTUxpdXNzc3MlM0MlMkZhJTNFJTNDYnIlM0UKLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tJTNDYnIlM0UKZ2l0aHViJTIwJUU5JUExJUI5JUU3JTlCJUFFJUU1JTlDJUIwJUU1JTlEJTgwJTIwU3RhciFTdGFyIVN0YXIhISElM0NiciUzRQolM0NhJTIwaHJlZiUzRCUyN2h0dHBzJTNBJTJGJTJGZ2l0aHViLmNvbSUyRmNtbGl1JTJGZWRnZXR1bm5lbCUyNyUzRWh0dHBzJTNBJTJGJTJGZ2l0aHViLmNvbSUyRmNtbGl1JTJGZWRnZXR1bm5lbCUzQyUyRmElM0UlM0NiciUzRQotLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0lM0NiciUzRQolMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjM='));
+const 啥啥啥_写的这是啥啊 = atob('ZG14bGMzTT0=');
+const httpPorts = ["8080", "8880", "2052", "2082", "2086", "2095"];
+const subParams = ['sub', 'base64', 'b64', 'clash', 'singbox', 'sb'];
+// 本地修改订阅转换器已返回的配置，不向客户端注入脚本，也不额外请求网络。
+function lowRequestMode(env) {
+    return !['0','off','false','no'].includes(String(env.LOW_REQUESTS ?? '1').trim().toLowerCase());
+}
+
+function updateInterval(env) {
+    const h = Number(env.PROFILE_UPDATE_HOURS);
+    return Number.isInteger(h) && h >= 1 && h <= 168 ? String(h) : (lowRequestMode(env) ? '24' : '6');
+}
+
+function subscriptionTarget(ua, url) {
+    const q = url.searchParams;
+    if (ua.includes('cf-workers-sub') || ua.includes('subconverter') || q.has('b64') || q.has('base64')) return '';
+    if (q.has('clash')) return 'clash';
+    if (q.has('singbox') || q.has('sb')) return 'singbox';
+    if (q.has('loon')) return 'loon';
+    if ((ua.includes('clash') || ua.includes('mihomo')) && !ua.includes('nekobox')) return 'clash';
+    if (ua.includes('sing-box') || ua.includes('singbox')) return 'singbox';
+    if (ua.includes('loon')) return 'loon';
+    return '';
+}
+
+const activeGroups = new Set(['url-test','fallback','load-balance']);
+const probeFields = ['url','interval','lazy','tolerance','timeout','max-failed-times','expected-status','strategy','health-check','test-url'];
+const groupKeys = ['proxy-groups', 'Proxy Group'];
+const providerKeys = ['proxy-providers', 'Proxy Provider'];
+
+// 默认模板的三个自动组成员与主选择器重复。只在所有引用均可确定时收拢，
+// 保持主选择器原来的首选线路顺序，不能因为去掉自动组让 DIRECT 变成第一项。
+function simplifyDefaultGroups(groups, externalText) {
+    const main = groups.find(g => g && g.type === 'select' && /节点选择$/.test(g.name) && Array.isArray(g.proxies));
+    if (!main) return groups;
+    const options = new Set(main.proxies);
+    const same = new Map();
+    for (const g of groups) {
+        if (!g || !activeGroups.has(g.type) || !/(自动选择|故障转移|负载均衡)$/.test(g.name)) continue;
+        if (!options.has(g.name) || externalText.includes(g.name) || g.use || g.filter || g['include-all']) continue;
+        if (!Array.isArray(g.proxies) || !g.proxies.length || !g.proxies.every(n => typeof n === 'string' && options.has(n))) continue;
+        if (groups.some(other => other && (other['default-selected'] === g.name || other['empty-fallback'] === g.name))) continue;
+        same.set(g.name, g.proxies);
+    }
+    if (!same.size) return groups;
+    for (const list of same.values()) if (list.some(v => same.has(v))) return groups;
+    const kept = groups.filter(g => !g || !same.has(g.name));
+    for (const g of kept) {
+        if (!g || !Array.isArray(g.proxies) || !g.proxies.some(n => same.has(n))) continue;
+        const result = new Set();
+        for (const ref of g.proxies) {
+            if (!same.has(ref)) result.add(ref);
+            else if (g === main || !g.proxies.includes(main.name)) for (const n of same.get(ref)) result.add(n);
+        }
+        g.proxies = Array.from(result);
+    }
+    return kept;
+}
+
+function quietClash(raw, defaultTemplate) {
+    // 常见的转换器输出中规则很多，只处理顶层策略组和订阅提供方，避免重写规则及节点。
+    const source = raw.replace(/^\uFEFF/, '');
+    const pattern = /^(?:[\w.-]+|"[^"\r\n]+"|'[^'\r\n]+')[ \t]*:(?=[ \t\r\n]|$)/gm;
+    const entries = Array.from(source.matchAll(pattern), m => ({
+        key: m[0].slice(0,-1).trim().replace(/^['"]|['"]$/g, ''), pos: m.index
+    }));
+    const sections = [], names = new Set([...groupKeys,...providerKeys]);
+    for (let i = 0; i < entries.length; i++) {
+        if (names.has(entries[i].key)) sections.push([entries[i].pos, entries[i+1]?.pos ?? source.length]);
+    }
+    const schema = workerYaml.CORE_SCHEMA.extend({ implicit: [workerYaml.types.merge] });
+    const opts = {schema, maxDepth: 60, maxTotalMergeKeys: 10000};
+    const dump = obj => workerYaml.dump(obj, {schema, lineWidth: -1, noRefs: false, sortKeys: false});
+    function transform(obj, outside, simple) {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        let changed = false;
+        for (const key of groupKeys) {
+            let groups = obj[key];
+            if (!Array.isArray(groups)) continue;
+            if (simple && defaultTemplate) {
+                const next = simplifyDefaultGroups(groups, outside);
+                if (next !== groups) {
+                    obj[key] = groups = next;
+                    changed = true;
+                }
+            }
+            for (const g of groups) {
+                if (!g || typeof g !== 'object') continue;
+                if (activeGroups.has(g.type)) {
+                    g.type = 'select';
+                    changed = true;
+                }
+                if (g.type !== 'select') continue;
+                for (const field of probeFields) if (Object.prototype.hasOwnProperty.call(g,field)) {
+                    delete g[field];
+                    changed = true;
+                }
+            }
+        }
+        for (const key of providerKeys) {
+            for (const p of Object.values(obj[key] || {})) {
+                if (p && typeof p === 'object' && p['health-check']) {
+                    p['health-check'] = {enable:false};
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+    // 有锚点、跨段引用、JSON 或其他复杂格式时，以整个文档为边界解析。
+    const complex = /(?:^|[\s,:\[{])[&*][^\s,\]}]+/m.test(source) || /^\s*\{/.test(source) || /^(?:---|\.\.\.)\s*$/m.test(source);
+    if (sections.length && !complex) {
+        let output = source;
+        for (const [a,b] of sections.reverse()) {
+            const obj = workerYaml.load(source.slice(a,b), opts);
+            if (!obj || !Object.keys(obj).every(k => names.has(k))) throw new Error('unexpected section');
+            if (transform(obj, source.slice(0,a) + source.slice(b), true)) {
+                output = output.slice(0,a) + dump(obj) + output.slice(b);
+            }
+        }
+        return output;
+    }
+    const obj = workerYaml.load(source, opts);
+    return transform(obj, '', false) ? dump(obj) : raw;
+}
+
+function quietSingBox(raw) {
+    const doc = JSON.parse(raw.replace(/^\uFEFF/,''));
+    if (!Array.isArray(doc?.outbounds)) return raw;
+    let changed = false;
+    doc.outbounds = doc.outbounds.map(o => {
+        if (!o || o.type !== 'urltest' || !Array.isArray(o.outbounds) || !o.outbounds.length) return o;
+        const item = {type:'selector', tag:o.tag, outbounds:o.outbounds, default:o.outbounds[0]};
+        if (typeof o.interrupt_exist_connections === 'boolean') item.interrupt_exist_connections = o.interrupt_exist_connections;
+        changed = true;
+        return item;
+    });
+    return changed ? JSON.stringify(doc,null,2) : raw;
+}
+
+// 只改变 [Proxy Group]，不改远程订阅、规则更新间隔或节点中的 URL。
+function quietLoon(raw) {
+    let inGroup = false;
+    const omit = /^(?:url|interval|tolerance|max-timeout|timeout|algorithm|strategy|lazy|test-url)\s*=/i;
+    return raw.split(/\r?\n/).map(line => {
+        const header = /^\s*\[([^\]]+)\]/.exec(line);
+        if (header) {
+            inGroup = header[1].trim().toLowerCase() === 'proxy group';
+            return line;
+        }
+        if (!inGroup || /^\s*[#;]/.test(line)) return line;
+        const hit = /^(\s*[^=]+?\s*=\s*)(url-test|fallback|load-balance|select)\s*,(.*)$/i.exec(line);
+        if (!hit) return line;
+        const parts = [];
+        let quote = '', start = 0;
+        for (let i=0; i<hit[3].length; ++i) {
+            const c = hit[3][i];
+            if (c === '\\') { i++; continue; }
+            if (quote) { if (c === quote) quote = ''; continue; }
+            if (c === '"' || (c === "'" && !hit[3].slice(start,i).trim())) { quote = c; continue; }
+            if (c === ',') { parts.push(hit[3].slice(start,i).trim()); start = i+1; }
+        }
+        if (quote) return line;
+        parts.push(hit[3].slice(start).trim());
+        const nodes = parts.filter(v => v && !omit.test(v));
+        return nodes.length ? hit[1] + 'select, ' + nodes.join(', ') : line;
+    }).join(raw.includes('\r\n') ? '\r\n' : '\n');
+}
+
+function withoutPeriodicTests(raw, target, env, defaultTemplate) {
+    if (!target || !lowRequestMode(env) || typeof raw !== 'string' || !raw) return raw;
+    try {
+        if (target === 'clash') return quietClash(raw, defaultTemplate);
+        if (target === 'singbox') return quietSingBox(raw);
+        if (target === 'loon') return quietLoon(raw);
+    } catch {
+        // 兼容自定义转换器返回的其他格式；不记录原文或密钥。
+        console.warn('LOW_REQUESTS: 无法识别 ' + target + ' 配置，保留原有内容，请检查客户端定时检测。');
+    }
+    return raw;
+}
+
+// 每个 HTTP 请求和每次 WebSocket 握手拥有独立上下文，供后续异步回调继续使用。
+// 保持所有旧的变量名，避免修改原有部署脚本和绑定。
+function createRequestWorker() {
+
+let userID = 'kka';
+let proxyIP = 'cf.junkatz.com';
 //let sub = '';
 let subConverter = atob('U3ViQXBpLkNtbGlVc3NzUy5OZXQ=');
 let subConfig = atob('aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0FDTDRTU1IvQUNMNFNTUi9tYXN0ZXIvQ2xhc2gvY29uZmlnL0FDTDRTU1JfT25saW5lX01pbmlfTXVsdGlNb2RlLmluaQ==');
@@ -26,13 +219,12 @@ let addressesnotlsapi = [];
 let addressescsv = [];
 let DLS = 8;
 let remarkIndex = 1;//CSV备注所在列偏移量
-let FileName = 'jk';
+let FileName = 'kka';
 let BotToken;
 let ChatID;
 let proxyhosts = [];
 let proxyhostsURL;
 let 请求CF反代IP = 'false';
-const httpPorts = ["8080", "8880", "2052", "2082", "2086", "2095"];
 let httpsPorts = ["2053", "2083", "2087", "2096", "8443"];
 let 有效时间 = 30;
 let 更新时间 = 3;
@@ -46,17 +238,12 @@ let banHosts = [atob('c3BlZWQuY2xvdWRmbGFyZS5jb20=')];
 let SCV = 'false';
 let allowInsecure = '&allowInsecure=1';
 
-// ===== 统一地区锁定中心配置（导入失败修复版 v2） =====
-// 只需把下面地址替换成你部署好的“地区锁定中心 Worker”地址一次，
-// 以后使用这份模板部署的所有节点项目都不需要绑定 KV 或 D1。
-const 默认地区锁定中心地址 = 'https://jdsq.junkatz.com/';
-const 默认地区锁定中心密钥 = '1c6347178d3d1cc123854d0fb257dab91eae2bd8b370c9fd3749d0b7956bf0b7';
-// ===== 统一地区锁定中心配置结束 =====
-
 // 到期时间控制
 let expiryDate = '';  // 格式：YYYY-MM-DD
 
-export default {
+let code2SubscriptionURL = '';
+
+const worker = {
     async fetch(request, env, ctx) {
         try {
             const UA = request.headers.get('User-Agent') || 'null';
@@ -107,20 +294,6 @@ export default {
                 });
             }
             
-            const currentDate = new Date();
-            currentDate.setHours(0, 0, 0, 0);
-            const timestamp = Math.ceil(currentDate.getTime() / 1000);
-            const fakeUserIDMD5 = await 双重哈希(`${userID}${timestamp}`);
-            const fakeUserID = [
-                fakeUserIDMD5.slice(0, 8),
-                fakeUserIDMD5.slice(8, 12),
-                fakeUserIDMD5.slice(12, 16),
-                fakeUserIDMD5.slice(16, 20),
-                fakeUserIDMD5.slice(20)
-            ].join('-');
-
-            const fakeHostName = `${fakeUserIDMD5.slice(6, 9)}.${fakeUserIDMD5.slice(13, 19)}`;
-
             proxyIP = env.PROXYIP || env.proxyip || proxyIP;
             proxyIPs = await 整理(proxyIP);
             proxyIP = proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
@@ -135,7 +308,7 @@ export default {
             if (env.BAN) banHosts = await 整理(env.BAN);
             if (socks5Address) {
                 try {
-                    socks5AddressParser(socks5Address);
+                    await socks5AddressParser(socks5Address);
                     请求CF反代IP = env.RPROXYIP || 'false';
                     enableSocks = true;
                 } catch (err) {
@@ -148,9 +321,23 @@ export default {
                 请求CF反代IP = env.RPROXYIP || !proxyIP ? 'true' : 'false';
             }
 
-            const upgradeHeader = request.headers.get('Upgrade');
+            const upgradeHeader = (request.headers.get('Upgrade') || '').trim().toLowerCase();
             const url = new URL(request.url);
-            if (!upgradeHeader || upgradeHeader !== 'websocket') {
+            if (upgradeHeader !== 'websocket') {
+                const currentDate = new Date();
+                currentDate.setHours(0, 0, 0, 0);
+                const timestamp = Math.ceil(currentDate.getTime() / 1000);
+                const fakeUserIDMD5 = await 双重哈希(`${userID}${timestamp}`);
+                const fakeUserID = [
+                    fakeUserIDMD5.slice(0, 8),
+                    fakeUserIDMD5.slice(8, 12),
+                    fakeUserIDMD5.slice(12, 16),
+                    fakeUserIDMD5.slice(16, 20),
+                    fakeUserIDMD5.slice(20)
+                ].join('-');
+
+                const fakeHostName = `${fakeUserIDMD5.slice(6, 9)}.${fakeUserIDMD5.slice(13, 19)}`;
+
                 if (env.ADD) addresses = await 整理(env.ADD);
                 if (env.ADDAPI) addressesapi = await 整理(env.ADDAPI);
                 if (env.ADDNOTLS) addressesnotls = await 整理(env.ADDNOTLS);
@@ -203,8 +390,36 @@ export default {
                             'Content-Type': 'text/html; charset=UTF-8',
                         },
                     });
+                } else if (路径 == `/${fakeUserID}/merge-code2` || 路径 == `/${fakeUserID}/merge-code2/`) {
+                    // 仅供代码1原订阅转换后端读取：返回“代码1 + 代码2”的 Base64 原始订阅。
+                    // code2isp 来自最终用户请求，避免这里被订阅转换后端/Cloudflare ASN 干扰。
+                    const 内部运营商 = 规范化代码2运营商(url.searchParams.get('code2isp'));
+                    const sourceUrl = new URL(request.url);
+                    sourceUrl.pathname = `/${fakeUserID}`;
+                    ['clash', 'singbox', 'sb', 'loon', 'b64', 'base64'].forEach(key => sourceUrl.searchParams.delete(key));
+                    const mergedSource = await 生成配置信息(
+                        userID,
+                        request.headers.get('Host'),
+                        sub,
+                        'CF-Workers-SUB',
+                        请求CF反代IP,
+                        sourceUrl,
+                        fakeUserID,
+                        fakeHostName,
+                        env,
+                        timeCheck,
+                        request,
+                        内部运营商
+                    );
+                    return new Response(`${mergedSource}`, {
+                        status: 200,
+                        headers: {
+                            'Content-Type': 'text/plain;charset=utf-8',
+                            'Cache-Control': 'no-store'
+                        }
+                    });
                 } else if (路径 == `/${fakeUserID}`) {
-                    const fakeConfig = await 生成配置信息(userID, request.headers.get('Host'), sub, 'CF-Workers-SUB', 请求CF反代IP, url, fakeUserID, fakeHostName, env, timeCheck);
+                    const fakeConfig = await 生成配置信息(userID, request.headers.get('Host'), sub, 'CF-Workers-SUB', 请求CF反代IP, url, fakeUserID, fakeHostName, env, timeCheck, request);
                     return new Response(`${fakeConfig}`, { status: 200 });
                 } else if ((url.pathname == `/${动态UUID}/config.json` || 路径 == `/${userID}/config.json`) && url.searchParams.get('token') === await 双重哈希(fakeUserID + UA)) {
                     return await config_Json(userID, request.headers.get('Host'), sub, UA, 请求CF反代IP, url, fakeUserID, fakeHostName, env);
@@ -212,59 +427,9 @@ export default {
                     return await KV(request, env);
                 } else if (url.pathname == `/${动态UUID}/bestip` || 路径 == `/${userID}/bestip`) {
                     return await bestIP(request, env);
-                } else if (url.pathname == `/${动态UUID}/region-test` || 路径 == `/${userID}/region-test`) {
-                    // 浏览器诊断入口：不会占用正式订阅的锁定记录。
-                    const testIdentity = `diagnostic|${url.hostname}|${动态UUID || userID}|${new Date().toISOString().slice(0, 10)}`;
-                    const testResult = await 检查并锁定首次导入地区(request, env, testIdentity);
-                    return new Response(JSON.stringify({
-                        ok: Boolean(testResult.valid),
-                        message: testResult.message || (testResult.valid ? '统一地区锁定中心连接和鉴权正常。' : '地区锁定检测失败。'),
-                        country: testResult.country || '',
-                        countryName: testResult.countryName || '',
-                        lockedCountry: testResult.lockedCountry || '',
-                        lockedCountryName: testResult.lockedCountryName || '',
-                        lockedNow: Boolean(testResult.lockedNow),
-                        status: testResult.status || (testResult.valid ? 200 : 500),
-                        lockId: testResult.lockId || ''
-                    }, null, 2), {
-                        status: 200,
-                        headers: {
-                            'Content-Type': 'application/json;charset=UTF-8',
-                            'Cache-Control': 'no-store'
-                        }
-                    });
                 } else if (url.pathname == `/${动态UUID}` || 路径 == `/${userID}`) {
-                    // 只有订阅客户端真正导入/更新时才执行地区锁定。
-                    // 浏览器访问仍展示订阅页面，不会提前占用首次地区。
-                    const 是浏览器访问 = userAgent && userAgent.includes('mozilla');
-                    let 地区锁定结果 = { valid: true, country: '', countryName: '', lockedNow: false };
-
-                    if (!是浏览器访问) {
-                        地区锁定结果 = await 检查并锁定首次导入地区(request, env, 动态UUID || userID);
-                        if (!地区锁定结果.valid) {
-                            await sendMessage(
-                                `#跨地区导入已拦截 ${FileName}`,
-                                request.headers.get('CF-Connecting-IP'),
-                                `UA: ${UA}</tg-spoiler>\n域名: ${url.hostname}\n<tg-spoiler>入口: ${url.pathname + url.search}\n已锁定地区: ${地区锁定结果.lockedCountryName || 地区锁定结果.lockedCountry || '未知'}\n当前地区: ${地区锁定结果.countryName || 地区锁定结果.country || '未知'}</tg-spoiler>`
-                            );
-                            return new Response(地区锁定结果.message, {
-                                status: 地区锁定结果.status || 403,
-                                headers: {
-                                    'Content-Type': 'text/plain;charset=utf-8',
-                                    'Cache-Control': 'no-store'
-                                }
-                            });
-                        }
-                    }
-
-                    const 地区提示 = 是浏览器访问
-                        ? '浏览器访问，未触发地区锁定'
-                        : (地区锁定结果.lockedNow
-                            ? `首次导入已锁定: ${地区锁定结果.countryName}（${地区锁定结果.country}）`
-                            : `锁定地区: ${地区锁定结果.countryName}（${地区锁定结果.country}）`);
-
-                    await sendMessage(`#获取订阅 ${FileName}`, request.headers.get('CF-Connecting-IP'), `UA: ${UA}</tg-spoiler>\n域名: ${url.hostname}\n地区状态: ${地区提示}\n<tg-spoiler>入口: ${url.pathname + url.search}</tg-spoiler>`);
-                    const 维列斯Config = await 生成配置信息(userID, request.headers.get('Host'), sub, UA, 请求CF反代IP, url, fakeUserID, fakeHostName, env, timeCheck);
+                    await sendMessage(`#获取订阅 ${FileName}`, request.headers.get('CF-Connecting-IP'), `UA: ${UA}</tg-spoiler>\n域名: ${url.hostname}\n<tg-spoiler>入口: ${url.pathname + url.search}</tg-spoiler>`);
+                    const 维列斯Config = await 生成配置信息(userID, request.headers.get('Host'), sub, UA, 请求CF反代IP, url, fakeUserID, fakeHostName, env, timeCheck, request);
                     
                     // ===== 修改开始：将流量统计改为无限 =====
                     // 原代码中会计算 pagesSum 和 workersSum，现在直接设为 0 表示无限
@@ -285,7 +450,7 @@ export default {
                             status: 200,
                             headers: {
                                 "Content-Type": "text/html;charset=utf-8",
-                                "Profile-Update-Interval": "6",
+                                "Profile-Update-Interval": updateInterval(env),
                                 "Subscription-Userinfo": `upload=${pagesSum}; download=${workersSum}; total=${total}; expire=${expire}`,
                                 "Cache-Control": "no-store",
                             }
@@ -296,7 +461,7 @@ export default {
                             headers: {
                                 "Content-Disposition": `attachment; filename=${FileName}; filename*=utf-8''${encodeURIComponent(FileName)}`,
                                 //"Content-Type": "text/plain;charset=utf-8",
-                                "Profile-Update-Interval": "6",
+                                "Profile-Update-Interval": updateInterval(env),
                                 "Profile-web-page-url": request.url.includes('?') ? request.url.split('?')[0] : request.url,
                                 "Subscription-Userinfo": `upload=${pagesSum}; download=${workersSum}; total=${total}; expire=${expire}`,
                             }
@@ -328,7 +493,7 @@ export default {
 
                 if (socks5Address) {
                     try {
-                        socks5AddressParser(socks5Address);
+                        await socks5AddressParser(socks5Address);
                         enableSocks = true;
                     } catch (err) {
                         let e = err;
@@ -356,7 +521,7 @@ export default {
                     enableSocks = false;
                 }
 
-                return handleWebSocket(request);
+                return handleWebSocket(request, env.WS_DIAG);
             }
         } catch (err) {
             let e = err;
@@ -466,215 +631,6 @@ async function checkExpiry(mode, value, dailyStart, dailyEnd, firstUse, env) {
 }
 
 
-/**
- * 首次订阅导入地区锁定（统一锁定中心版）
- *
- * 规则：
- * 1. 节点项目不需要绑定 KV、D1 或 Durable Object。
- * 2. 所有项目调用同一个“地区锁定中心 Worker”保存和检查首次地区。
- * 3. 第一次成功导入时锁定国家/地区；后续相同地区允许，不同地区拒绝。
- * 4. REGION_LOCK=false/0/off 可关闭功能。
- * 5. 修改 REGION_LOCK_VERSION 可让当前订阅使用一套新的锁定记录。
- * 6. REGION_LOCK_ID 可覆盖自动生成的项目身份；多域名共用同一订阅时建议设置。
- * 7. REGION_LOCK_API、REGION_LOCK_SECRET 可覆盖代码顶部的默认中心地址和密钥。
- */
-async function 生成地区锁定哈希(text) {
-    const bytes = new TextEncoder().encode(String(text));
-    const digest = await crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(digest))
-        .map(byte => byte.toString(16).padStart(2, '0'))
-        .join('');
-}
-
-async function 检查并锁定首次导入地区(request, env, subscriptionIdentity) {
-    const enabledValue = String(env.REGION_LOCK ?? 'true').trim().toLowerCase();
-    if (['0', 'false', 'off', 'no', 'disable', 'disabled'].includes(enabledValue)) {
-        return { valid: true, disabled: true, country: '', countryName: '', lockedNow: false };
-    }
-
-    const country = String(request.cf?.country || '').trim().toUpperCase();
-    const invalidCountries = ['XX', 'T1'];
-    if (!/^[A-Z]{2}$/.test(country) || invalidCountries.includes(country)) {
-        return {
-            valid: false,
-            status: 403,
-            country: country || 'UNKNOWN',
-            countryName: '无法识别',
-            lockedNow: false,
-            message: '❌ 导入失败：暂时无法识别当前国家或地区。\n请关闭代理、VPN、iCloud 私密转送或异常网络后重试。'
-        };
-    }
-
-    const apiBase = String(env.REGION_LOCK_API || 默认地区锁定中心地址 || '')
-        .trim()
-        .replace(/\/+$/, '');
-    const apiSecret = String(env.REGION_LOCK_SECRET || 默认地区锁定中心密钥 || '').trim();
-
-    if (!apiBase || apiBase.includes('请替换为你的地区锁定中心地址') || !/^https:\/\//i.test(apiBase)) {
-        return {
-            valid: false,
-            status: 500,
-            country,
-            countryName: 获取国家地区名称(country),
-            lockedNow: false,
-            message: '❌ 导入失败：尚未配置统一地区锁定中心地址。\n请管理员先修改代码顶部的“默认地区锁定中心地址”。'
-        };
-    }
-
-    if (!apiSecret) {
-        return {
-            valid: false,
-            status: 500,
-            country,
-            countryName: 获取国家地区名称(country),
-            lockedNow: false,
-            message: '❌ 导入失败：统一地区锁定中心密钥为空，请联系管理员。'
-        };
-    }
-
-    const countryName = 获取国家地区名称(country);
-    const lockVersion = String(env.REGION_LOCK_VERSION || '1').trim() || '1';
-    const host = request.headers.get('Host') || new URL(request.url).hostname || 'unknown-host';
-    const stableIdentity = String(env.REGION_LOCK_ID || `${host}|${subscriptionIdentity || userID}`).trim();
-    const lockId = await 生成地区锁定哈希(`region-lock|${stableIdentity}`);
-
-    const payload = {
-        lockId,
-        version: lockVersion,
-        country,
-        countryName,
-        ip: request.headers.get('CF-Connecting-IP') || '',
-        colo: request.cf?.colo || '',
-        region: request.cf?.region || '',
-        regionCode: request.cf?.regionCode || '',
-        host,
-        subscriptionName: FileName || ''
-    };
-
-    const timeoutMs = Math.max(3000, Math.min(Number(env.REGION_LOCK_TIMEOUT || 12000), 20000));
-    const endpoints = [`${apiBase}/check`, `${apiBase}/api/check`];
-    let lastError = '';
-    let lastStatus = 0;
-
-    for (const endpoint of endpoints) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-        try {
-            const response = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json;charset=UTF-8',
-                    'Accept': 'application/json',
-                    'X-Region-Lock-Secret': apiSecret,
-                    'Authorization': `Bearer ${apiSecret}`,
-                    'X-Region-Lock-Client': 'node-worker-v2'
-                },
-                body: JSON.stringify(payload),
-                signal: controller.signal,
-                redirect: 'follow'
-            });
-
-            lastStatus = response.status;
-            const responseText = await response.text();
-            let result = null;
-            try {
-                result = JSON.parse(responseText);
-            } catch (_) {}
-
-            // 兼容旧版 /check 和新版 /api/check；接口不存在时继续尝试下一个地址。
-            if ((response.status === 404 || response.status === 405) && endpoint.endsWith('/check')) {
-                lastError = result?.message || responseText || `HTTP ${response.status}`;
-                continue;
-            }
-
-            if (!response.ok || !result || typeof result.valid !== 'boolean') {
-                const detail = String(result?.message || responseText || `HTTP ${response.status}`).slice(0, 500);
-                console.error('统一地区锁定中心返回异常:', endpoint, response.status, detail);
-
-                let message = '❌ 导入失败：统一地区锁定中心暂时不可用，请稍后重试。';
-                if (response.status === 401) {
-                    message = '❌ 导入失败：节点项目与统一地区锁定中心的密钥不一致。\n请把锁定中心和节点代码中的 REGION_LOCK_SECRET 设置成相同内容。';
-                } else if (response.status === 403) {
-                    message = detail || '❌ 导入失败：当前地区不允许导入。';
-                } else if (response.status === 400) {
-                    message = `❌ 导入失败：锁定中心拒绝了请求。\n${detail}`;
-                } else if (response.status >= 500) {
-                    message = `❌ 导入失败：锁定中心或 D1 数据库异常。\n${detail}`;
-                }
-
-                return {
-                    valid: false,
-                    status: response.status === 403 ? 403 : 503,
-                    country,
-                    countryName,
-                    lockedNow: false,
-                    message,
-                    lockId
-                };
-            }
-
-            return {
-                valid: result.valid,
-                status: result.status || (result.valid ? 200 : 403),
-                country: result.country || country,
-                countryName: result.countryName || countryName,
-                lockedCountry: result.lockedCountry || result.country || country,
-                lockedCountryName: result.lockedCountryName || result.countryName || countryName,
-                lockedNow: Boolean(result.lockedNow),
-                message: result.message || '',
-                lockId
-            };
-        } catch (error) {
-            lastError = error?.name === 'AbortError' ? '请求超时' : String(error?.message || error);
-            console.error('调用统一地区锁定中心失败:', endpoint, error);
-        } finally {
-            clearTimeout(timeout);
-        }
-    }
-
-    const failOpenValue = String(env.REGION_LOCK_FAIL_OPEN || 'false').trim().toLowerCase();
-    if (['1', 'true', 'on', 'yes'].includes(failOpenValue)) {
-        return {
-            valid: true,
-            country,
-            countryName,
-            lockedNow: false,
-            bypassed: true
-        };
-    }
-
-    return {
-        valid: false,
-        status: 503,
-        country,
-        countryName,
-        lockedNow: false,
-        message: `❌ 导入失败：无法连接统一地区锁定中心。\n状态：${lastStatus || '无响应'}${lastError ? `\n原因：${lastError}` : ''}`,
-        lockId
-    };
-}
-
-function 获取国家地区名称(countryCode) {
-    try {
-        if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
-            const displayNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
-            return displayNames.of(countryCode) || countryCode;
-        }
-    } catch (error) {
-        console.warn('国家地区名称转换失败:', error);
-    }
-
-    const fallbackNames = {
-        CN: '中国大陆', HK: '中国香港', MO: '中国澳门', TW: '中国台湾',
-        US: '美国', JP: '日本', KR: '韩国', SG: '新加坡', TH: '泰国',
-        MY: '马来西亚', PH: '菲律宾', VN: '越南', ID: '印度尼西亚',
-        GB: '英国', CA: '加拿大', AU: '澳大利亚', DE: '德国', FR: '法国',
-        RU: '俄罗斯', IN: '印度', AE: '阿联酋'
-    };
-    return fallbackNames[countryCode] || countryCode;
-}
-
 function isValidUUID(uuid) {
     // 定义一个正则表达式来匹配 UUID 格式
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[4][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -752,8 +708,8 @@ function 恢复伪装信息(content, userID, hostName, fakeUserID, fakeHostName,
 
     // 使用正则表达式全局替换（'g'标志）
     // 将所有出现的假用户ID和假主机名替换为真实的值
-    content = content.replace(new RegExp(fakeUserID, 'g'), userID)
-        .replace(new RegExp(fakeHostName, 'g'), hostName);
+    content = content.split(fakeUserID).join(userID)
+        .split(fakeHostName).join(hostName);
 
     if (isBase64) content = btoa(content);  // 如果原内容是Base64编码的，处理完后再次编码
 
@@ -791,7 +747,6 @@ async function 代理URL(代理网址, 目标网址) {
 
     // 解析目标 URL
     let 解析后的网址 = new URL(完整网址);
-    console.log(解析后的网址);
     // 提取并可能修改 URL 组件
     let 协议 = 解析后的网址.protocol.slice(0, -1) || 'https';
     let 主机名 = 解析后的网址.hostname;
@@ -827,8 +782,6 @@ async function 代理URL(代理网址, 目标网址) {
 
 
 
-let subParams = ['sub', 'base64', 'b64', 'clash', 'singbox', 'sb'];
-const cmad = decodeURIComponent(atob('dGVsZWdyYW0lMjAlRTQlQkElQTQlRTYlQjUlODElRTclQkUlQTQlMjAlRTYlOEElODAlRTYlOUMlQUYlRTUlQTQlQTclRTQlQkQlQUMlN0UlRTUlOUMlQTglRTclQkElQkYlRTUlOEYlOTElRTclODklOEMhJTNDYnIlM0UKJTNDYSUyMGhyZWYlM0QlMjdodHRwcyUzQSUyRiUyRnQubWUlMkZDTUxpdXNzc3MlMjclM0VodHRwcyUzQSUyRiUyRnQubWUlMkZDTUxpdXNzc3MlM0MlMkZhJTNFJTNDYnIlM0UKLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tJTNDYnIlM0UKZ2l0aHViJTIwJUU5JUExJUI5JUU3JTlCJUFFJUU1JTlDJUIwJUU1JTlEJTgwJTIwU3RhciFTdGFyIVN0YXIhISElM0NiciUzRQolM0NhJTIwaHJlZiUzRCUyN2h0dHBzJTNBJTJGJTJGZ2l0aHViLmNvbSUyRmNtbGl1JTJGZWRnZXR1bm5lbCUyNyUzRWh0dHBzJTNBJTJGJTJGZ2l0aHViLmNvbSUyRmNtbGl1JTJGZWRnZXR1bm5lbCUzQyUyRmElM0UlM0NiciUzRQotLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0lM0NiciUzRQolMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjMlMjM='));
 
 
 async function 整理优选列表(api) {
@@ -1116,9 +1069,7 @@ function 生成本地订阅(host, UUID, noTLS, newAddressesapi, newAddressescsv,
     // 添加订阅名称注释（支持中文）
     let textWithName = `#NAME=${FileName}\n${base64Response}`;
     // 正确处理中文的 Base64 编码
-    let utf8Bytes = new TextEncoder().encode(textWithName);
-    let binaryString = String.fromCharCode(...utf8Bytes);
-    return btoa(binaryString);
+    return 编码代码2合并Base64(textWithName);
 }
 
 
@@ -3390,7 +3341,6 @@ async function nginx() {
 }
 
 
-const 啥啥啥_写的这是啥啊 = atob('ZG14bGMzTT0=');
 async function config_Json(userID, hostName, sub, UA, 请求CF反代IP, _url, fakeUserID, fakeHostName, env) {
     const uuid = (_url.pathname.startsWith(`/${动态UUID}/`)) ? 动态UUID : userID;
     const newSocks5s = socks5s.map(socks5Address => {
@@ -3472,7 +3422,296 @@ async function config_Json(userID, hostName, sub, UA, 请求CF反代IP, _url, fa
 }
 
 
-async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _url, fakeUserID, fakeHostName, env, timeInfo = { valid: true, message: '' }) {
+// ===== 代码2订阅合并：START =====
+// 作用：代码1保留自己的所有节点和订阅转换逻辑；代码2只作为公共线路池。
+// 代码2节点只提取 server/port/name/TLS，随后用当前代码1项目自己的 UUID/Host/Path 重新签发。
+// 因此某个代码1 Worker 项目被删除后，该项目曾获取的代码2线路节点也无法再独立连接。
+// 对 Clash / SingBox / Loon：仍先提供内部 Base64 源，再交给原订阅转换后端处理。
+
+function 获取代码2订阅地址(env) {
+    if (!env) return String(code2SubscriptionURL || '').trim();
+    return String(
+        env.CODE2_SUB || env.CODE2SUB || env.CODE2_URL || env.code2_sub || code2SubscriptionURL || ''
+    ).trim();
+}
+
+function 规范化代码2运营商(值) {
+    const 文本 = String(值 || '').trim().toLowerCase();
+    if (!文本 || 文本 === 'auto') return '';
+    if (['mobile', 'cmcc', 'cmnet', 'china-mobile', '中国移动', '移动'].includes(文本)) return 'mobile';
+    if (['unicom', 'cucc', 'china-unicom', 'china169', '中国联通', '联通'].includes(文本)) return 'unicom';
+    if (['telecom', 'ctcc', 'chinanet', 'cn2', 'china-telecom', '中国电信', '电信'].includes(文本)) return 'telecom';
+    return '';
+}
+
+function 根据代码2运营商信息识别(asn, 组织名称) {
+    const 组织 = String(组织名称 || '').trim().toLowerCase();
+    const 自治系统号 = Number(asn || 0);
+
+    if (/(china\s*mobile|cmcc|cmnet|中国移动|china mobile international)/i.test(组织)) return 'mobile';
+    if (/(china\s*unicom|china169|unicom|cucc|中国联通)/i.test(组织)) return 'unicom';
+    if (/(china\s*telecom|chinanet|ctcc|cn2|中国电信)/i.test(组织)) return 'telecom';
+
+    const 移动ASN = new Set([9808, 24400, 56040, 56041, 56046, 56048]);
+    const 联通ASN = new Set([4837, 9929, 10099, 17621, 4808]);
+    const 电信ASN = new Set([4134, 4809, 4812, 23724, 58563]);
+    if (移动ASN.has(自治系统号)) return 'mobile';
+    if (联通ASN.has(自治系统号)) return 'unicom';
+    if (电信ASN.has(自治系统号)) return 'telecom';
+    return '';
+}
+
+function 识别代码2订阅运营商(request, currentUrl = null) {
+    try {
+        const url = currentUrl instanceof URL ? currentUrl : (currentUrl ? new URL(currentUrl) : null);
+        const 手动 = 规范化代码2运营商(
+            url?.searchParams?.get('code2isp') || url?.searchParams?.get('isp')
+        );
+        if (手动) return 手动;
+    } catch (e) {}
+
+    const cf = request && request.cf ? request.cf : {};
+    return 根据代码2运营商信息识别(cf.asn, cf.asOrganization || cf.organization || '');
+}
+
+function 构建代码2Base64地址(原地址, 运营商 = '') {
+    const 地址 = String(原地址 || '').trim();
+    if (!地址) return '';
+
+    const url = new URL(地址);
+    let pathname = url.pathname || '/';
+    pathname = pathname.replace(/\/+$/, '');
+    if (!pathname.toLowerCase().endsWith('/sub')) pathname += '/sub';
+    if (!pathname) pathname = '/sub';
+    url.pathname = pathname;
+    url.searchParams.set('target', 'base64');
+
+    const 规范运营商 = 规范化代码2运营商(运营商);
+    if (规范运营商) url.searchParams.set('isp', 规范运营商);
+
+    return url.toString();
+}
+
+function 解码代码2合并Base64(内容) {
+    let 文本 = String(内容 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    if (!文本) return '';
+    while (文本.length % 4) 文本 += '=';
+    const 二进制 = atob(文本);
+    const 字节 = new Uint8Array(二进制.length);
+    for (let i = 0; i < 二进制.length; i++) 字节[i] = 二进制.charCodeAt(i);
+    return new TextDecoder().decode(字节);
+}
+
+function 编码代码2合并Base64(内容) {
+    const 字节 = new TextEncoder().encode(String(内容 || ''));
+    let 二进制 = '';
+    const 块大小 = 0x8000;
+    for (let i = 0; i < 字节.length; i += 块大小) {
+        二进制 += String.fromCharCode(...字节.subarray(i, i + 块大小));
+    }
+    return btoa(二进制);
+}
+
+function 提取有效代码2节点(原始内容) {
+    return String(原始内容 || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .filter(line => /^[a-z][a-z0-9+.-]*:\/\//i.test(line))
+        .filter(line => !line.includes('00000000-0000-0000-0000-000000000000@127.0.0.1:80'));
+}
+
+// 代码2在这里仅作为“线路池”：只读取 server / port / 节点名称 / TLS 信息。
+// 绝不继承代码2自己的 UUID、密码、Host、SNI、Path，这样客户端不能绕过代码1直接使用代码2。
+function 解析代码2线路节点(节点链接) {
+    try {
+        const 原文 = String(节点链接 || '').trim();
+        if (!原文) return null;
+
+        const u = new URL(原文);
+        const 协议 = String(u.protocol || '').replace(':', '').toLowerCase();
+        if (!['vless', 'trojan'].includes(协议)) return null;
+
+        let server = String(u.hostname || '').trim();
+        if (server.startsWith('[') && server.endsWith(']')) server = server.slice(1, -1);
+        if (!server) return null;
+
+        const 参数 = u.searchParams;
+        const 安全值 = String(参数.get('security') || '').toLowerCase();
+        const tls参数 = String(参数.get('tls') || '').toLowerCase();
+        let port = Number(u.port || 0);
+        if (!port) port = (协议 === 'trojan' || 安全值 === 'tls' || 安全值 === 'reality' || tls参数 === 'true') ? 443 : 80;
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+        const TLS端口 = new Set(['443', '2053', '2083', '2087', '2096', '8443']);
+        const tls = 协议 === 'trojan' || 安全值 === 'tls' || 安全值 === 'reality' || tls参数 === 'true' || TLS端口.has(String(port));
+
+        let name = '';
+        try {
+            name = decodeURIComponent(String(u.hash || '').replace(/^#/, ''));
+        } catch (e) {
+            name = String(u.hash || '').replace(/^#/, '');
+        }
+        if (!name) name = `${server}:${port}`;
+
+        return { server, port, name, tls };
+    } catch (error) {
+        return null;
+    }
+}
+
+function 格式化代码2线路服务器(server) {
+    const 文本 = String(server || '').trim().replace(/^\[([^\]]+)\]$/, '$1');
+    if (!文本) return '';
+    return 文本.includes(':') ? `[${文本}]` : 文本;
+}
+
+// 把代码2提供的“线路”重新签发为代码1项目自己的 VLESS WS 节点。
+// 关键：认证 UUID、Host、SNI、Path 全部来自代码1项目。
+function 重签代码2线路为代码1节点(线路, 签发配置 = {}) {
+    if (!线路 || !线路.server || !线路.port) return '';
+
+    const uuid = String(签发配置.uuid || '').trim();
+    const host = String(签发配置.host || '').trim();
+    const 最终路径 = String(签发配置.path || '/?ed=2560');
+    const 不安全参数 = String(签发配置.allowInsecure || '');
+    if (!uuid || !host) return '';
+
+    const server = 格式化代码2线路服务器(线路.server);
+    if (!server) return '';
+
+    const port = Number(线路.port);
+    const 备注 = encodeURIComponent(String(线路.name || `${线路.server}:${port}`));
+    const 协议类型 = atob(啥啥啥_写的这是啥啊);
+
+    if (线路.tls) {
+        return `${协议类型}://${uuid}@${server}:${port}?encryption=none&security=tls&sni=${encodeURIComponent(host)}&fp=random&type=ws&host=${encodeURIComponent(host)}&path=${encodeURIComponent(最终路径) + 不安全参数}&fragment=${encodeURIComponent('1,40-60,30-50,tlshello')}#${备注}`;
+    }
+
+    return `${协议类型}://${uuid}@${server}:${port}?encryption=none&security=&type=ws&host=${encodeURIComponent(host)}&path=${encodeURIComponent(最终路径)}#${备注}`;
+}
+
+function 合并代码2线路到Base64(代码1Base64, 代码2Base64, 签发配置 = {}) {
+    const 代码1文本 = 解码代码2合并Base64(代码1Base64);
+    const 代码2文本 = 解码代码2合并Base64(代码2Base64);
+
+    const 结果 = [];
+    const 已有完整节点 = new Set();
+
+    // 代码1原有内容（包括 #NAME）原样保留。
+    for (const line of 代码1文本.split(/\r?\n/).map(v => v.trim()).filter(Boolean)) {
+        if (!已有完整节点.has(line)) {
+            已有完整节点.add(line);
+            结果.push(line);
+        }
+    }
+
+    // 同一 server + port + TLS 视为同一条线路，避免代码2不同协议重复产生相同代码1节点。
+    const 已有线路 = new Set();
+    for (const 原节点 of 提取有效代码2节点(代码2文本)) {
+        const 线路 = 解析代码2线路节点(原节点);
+        if (!线路) continue;
+
+        const 线路键 = `${String(线路.server).toLowerCase()}|${线路.port}|${线路.tls ? 1 : 0}`;
+        if (已有线路.has(线路键)) continue;
+        已有线路.add(线路键);
+
+        const 重签节点 = 重签代码2线路为代码1节点(线路, 签发配置);
+        if (!重签节点 || 已有完整节点.has(重签节点)) continue;
+        已有完整节点.add(重签节点);
+        结果.push(重签节点);
+    }
+
+    return 编码代码2合并Base64(结果.join('\n'));
+}
+
+async function 获取代码2Base64(env, request, currentUrl = null, 强制运营商 = '') {
+    const 配置地址 = 获取代码2订阅地址(env);
+    if (!配置地址) return '';
+
+    const 运营商 = 规范化代码2运营商(强制运营商) || 识别代码2订阅运营商(request, currentUrl);
+    let 请求地址 = '';
+    try {
+        请求地址 = 构建代码2Base64地址(配置地址, 运营商);
+    } catch (error) {
+        console.error('代码2订阅地址格式错误:', error);
+        return '';
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+        const response = await fetch(请求地址, {
+            method: 'GET',
+            headers: {
+                'User-Agent': 'CF-Workers-SUB/Code1-Code2-RoutePool',
+                'Accept': 'text/plain,*/*'
+            },
+            redirect: 'follow',
+            signal: controller.signal
+        });
+        if (!response.ok) {
+            console.error(`拉取代码2线路池失败: HTTP ${response.status}`);
+            return '';
+        }
+
+        const 内容 = (await response.text()).trim();
+        if (!内容) return '';
+
+        try {
+            const 解码后 = 解码代码2合并Base64(内容);
+            const 节点 = 提取有效代码2节点(解码后);
+            if (!节点.length) {
+                console.error('代码2已返回订阅，但没有识别到可作为线路池的 VLESS/Trojan 节点');
+                return '';
+            }
+            return 编码代码2合并Base64(节点.join('\n'));
+        } catch (error) {
+            console.error('代码2返回内容不是有效 Base64 节点订阅:', error);
+            return '';
+        }
+    } catch (error) {
+        console.error('拉取代码2线路池异常，继续保留代码1原订阅:', error);
+        return '';
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function 合并代码2到Base64(代码1Base64, env, request, currentUrl = null, 强制运营商 = '', 签发配置 = {}) {
+    if (!获取代码2订阅地址(env)) return 代码1Base64;
+    const 代码2Base64 = await 获取代码2Base64(env, request, currentUrl, 强制运营商);
+    if (!代码2Base64) return 代码1Base64;
+    try {
+        return 合并代码2线路到Base64(代码1Base64, 代码2Base64, 签发配置);
+    } catch (error) {
+        console.error('代码2线路重签/合并失败，继续保留代码1原订阅:', error);
+        return 代码1Base64;
+    }
+}
+
+function 构建代码1内部合并源URL(hostName, fakeUserID, originalUrl, 运营商 = '') {
+    const internal = new URL(`https://${hostName}/${fakeUserID}/merge-code2`);
+
+    if (originalUrl) {
+        const src = originalUrl instanceof URL ? originalUrl : new URL(originalUrl);
+        for (const [key, value] of src.searchParams.entries()) {
+            if (['clash', 'singbox', 'sb', 'loon', 'b64', 'base64', 'code2isp'].includes(key.toLowerCase())) continue;
+            internal.searchParams.append(key, value);
+        }
+    }
+
+    const 规范运营商 = 规范化代码2运营商(运营商);
+    if (规范运营商) internal.searchParams.set('code2isp', 规范运营商);
+    return internal.toString();
+}
+// ===== 代码2订阅合并：END =====
+
+
+async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _url, fakeUserID, fakeHostName, env, timeInfo = { valid: true, message: '' }, requestContext = null, 强制代码2运营商 = '') {
+    const 代码2已启用 = !!获取代码2订阅地址(env);
+    const 代码2运营商 = 代码2已启用 ? (规范化代码2运营商(强制代码2运营商) || 识别代码2订阅运营商(requestContext, _url)) : '';
+
     if (sub) {
         const match = sub.match(/^(?:https?:\/\/)?([^\/]+)/);
         if (match) {
@@ -3591,26 +3830,25 @@ async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _
         let newAddressescsv = [];
         let newAddressesnotlsapi = [];
         let newAddressesnotlscsv = [];
+        let includeNoTlsSources = false;
 
         // 如果是使用默认域名，则改成一个workers的域名，订阅器会加上代理
         if (hostName.includes(".workers.dev")) {
             noTLS = 'true';
             fakeHostName = `${fakeHostName}.workers.dev`;
-            newAddressesnotlsapi = await 整理优选列表(addressesnotlsapi);
-            newAddressesnotlscsv = await 整理测速结果('FALSE');
+            includeNoTlsSources = true;
         } else if (hostName.includes(".pages.dev")) {
             fakeHostName = `${fakeHostName}.pages.dev`;
         } else if (hostName.includes("worker") || hostName.includes("notls") || noTLS == 'true') {
             noTLS = 'true';
             fakeHostName = `notls${fakeHostName}.net`;
-            newAddressesnotlsapi = await 整理优选列表(addressesnotlsapi);
-            newAddressesnotlscsv = await 整理测速结果('FALSE');
+            includeNoTlsSources = true;
         } else {
             fakeHostName = `${fakeHostName}.xyz`
         }
-        console.log(`虚假HOST: ${fakeHostName}`);
         let url = `${subProtocol}://${sub}/sub?host=${fakeHostName}&uuid=${fakeUserID}&proxyip=${请求CF反代IP}&path=${encodeURIComponent(path)}&${atob('ZWRnZXR1bm5lbD1jbWxpdQ==')}`;
-        let isBase64 = true;
+        const target = subscriptionTarget(userAgent, _url);
+        const isBase64 = !target;
 
         if (!sub || sub == "") {
             if (hostName.includes('workers.dev')) {
@@ -3637,32 +3875,28 @@ async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _
                 proxyhosts = [...new Set(proxyhosts)];
             }
 
-            newAddressesapi = await 整理优选列表(addressesapi);
-            newAddressescsv = await 整理测速结果('TRUE');
             url = `https://${hostName}/${fakeUserID + _url.search}`;
             if (hostName.includes("worker") || hostName.includes("notls") || noTLS == 'true') {
                 if (_url.search) url += '&notls';
                 else url += '?notls';
             }
-            console.log(`虚假订阅: ${url}`);
         }
 
-        if (userAgent.includes(('CF-Workers-SUB').toLowerCase()) || _url.searchParams.has('b64') || _url.searchParams.has('base64') || userAgent.includes('subconverter')) {
-            isBase64 = true;
-        } else if ((userAgent.includes('clash') && !userAgent.includes('nekobox')) || (_url.searchParams.has('clash'))) {
-            url = `${subProtocol}://${subConverter}/sub?target=clash&url=${encodeURIComponent(url)}&insert=false&config=${encodeURIComponent(subConfig)}&emoji=${subEmoji}&list=false&tfo=false&scv=${SCV}&fdn=false&sort=false&new_name=true`;
-            isBase64 = false;
-        } else if (userAgent.includes('sing-box') || userAgent.includes('singbox') || _url.searchParams.has('singbox') || _url.searchParams.has('sb')) {
-            url = `${subProtocol}://${subConverter}/sub?target=singbox&url=${encodeURIComponent(url)}&insert=false&config=${encodeURIComponent(subConfig)}&emoji=${subEmoji}&list=false&tfo=false&scv=${SCV}&fdn=false&sort=false&new_name=true`;
-            isBase64 = false;
-        } else if (userAgent.includes('loon') || _url.searchParams.has('loon')) {
-            url = `${subProtocol}://${subConverter}/sub?target=loon&url=${encodeURIComponent(url)}&insert=false&config=${encodeURIComponent(subConfig)}&emoji=${subEmoji}&list=false&tfo=false&scv=${SCV}&fdn=false&sort=false&new_name=true`;
-            isBase64 = false;
+        if (target) {
+            if (代码2已启用) url = 构建代码1内部合并源URL(hostName, fakeUserID, _url, 代码2运营商);
+            url = `${subProtocol}://${subConverter}/sub?target=${target}&url=${encodeURIComponent(url)}&insert=false&config=${encodeURIComponent(subConfig)}&emoji=${subEmoji}&list=false&tfo=false&scv=${SCV}&fdn=false&sort=false&new_name=true`;
         }
 
         try {
             let content;
             if ((!sub || sub == "") && isBase64 == true) {
+                // 仅在实际生成源节点列表时加载地址，转换器回读源时不再重复预取。
+                if (includeNoTlsSources) {
+                    newAddressesnotlsapi = await 整理优选列表(addressesnotlsapi);
+                    newAddressesnotlscsv = await 整理测速结果('FALSE');
+                }
+                newAddressesapi = await 整理优选列表(addressesapi);
+                newAddressescsv = await 整理测速结果('TRUE');
                 content = await 生成本地订阅(fakeHostName, fakeUserID, noTLS, newAddressesapi, newAddressescsv, newAddressesnotlsapi, newAddressesnotlscsv);
             } else {
                 const response = await fetch(url, {
@@ -3673,9 +3907,19 @@ async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _
                 content = await response.text();
             }
 
+            if (isBase64 && 代码2已启用) {
+                content = await 合并代码2到Base64(content, env, requestContext, _url, 代码2运营商, {
+                    uuid: fakeUserID,
+                    host: fakeHostName,
+                    path,
+                    allowInsecure
+                });
+            }
+
             if (_url.pathname == `/${fakeUserID}`) return content;
 
-            return 恢复伪装信息(content, userID, hostName, fakeUserID, fakeHostName, isBase64);
+            const tuned = withoutPeriodicTests(content, target, env, !env.SUBCONFIG);
+            return 恢复伪装信息(tuned, userID, hostName, fakeUserID, fakeHostName, isBase64);
 
         } catch (error) {
             console.error('Error fetching content:', error);
@@ -5635,23 +5879,57 @@ async function httpConnect(addressRemote, portRemote) {
 }
 
 //////////////////////////////////////////////////////////////////////ws处理函数/////////////////////////////////////////////////////
-async function handleWebSocket(request) {
+// 临时排查用。Worker 文本变量 WS_DIAG 是采样百分比（0–100），默认 0。
+// 每个被采样的连接最多新增一条 WS_DIAG 日志，不额外发起网络请求。
+// templateHost 仅表示与默认模板测试主机及端口相符，不能单独证明在测速。
+// stage 表示结束或出错时的处理进度。已有回包不等于整个应用请求成功。
+// 新增日志不写入 IP、域名、URL、UUID 或业务数据。平台本身的请求日志不受此开关影响。
+async function handleWebSocket(request, samplePercent) {
     const [client, ws] = Object.values(new WebSocketPair());
+    // 显式指定二进制帧类型，以便在不同兼容性日期下使用相同的字节解析逻辑。
+    ws.binaryType = 'arraybuffer';
     ws.accept();
+
+    const rate = Number(samplePercent);
+    const sampled = rate > 0 && rate <= 100 && Math.random() * 100 < rate;
+    const diag = sampled ? {
+        start: Date.now(), stage: '未收到数据', templateHost: false, done: false
+    } : null;
+    function finishDiag(reason) {
+        if (!diag || diag.done) return;
+        diag.done = true;
+        console.log('WS_DIAG ' + JSON.stringify({
+            stage: diag.stage, templateHost: diag.templateHost, reason,
+            durationMs: Date.now() - diag.start
+        }));
+    }
 
     let remote = null,
         udpWriter = null,
         isDNS = false;
 
+    // 上游异常会取消输入流。之后仍可能收到 WS 关闭事件，不再重复关闭流。
+    let inboundFinished = false;
     new ReadableStream({
+        cancel() {
+            inboundFinished = true;
+        },
         start(ctrl) {
-            ws.addEventListener('message', e => ctrl.enqueue(e.data));
+            ws.addEventListener('message', e => {
+                if (!inboundFinished) ctrl.enqueue(e.data);
+            });
             ws.addEventListener('close', () => {
-                remote?.close();
+                finishDiag('WS关闭');
+                remote?.close()?.catch(() => {});
+                if (inboundFinished) return;
+                inboundFinished = true;
                 ctrl.close();
             });
             ws.addEventListener('error', () => {
-                remote?.close();
+                finishDiag('WS错误');
+                remote?.close()?.catch(() => {});
+                if (inboundFinished) return;
+                inboundFinished = true;
                 ctrl.error();
             });
 
@@ -5665,6 +5943,8 @@ async function handleWebSocket(request) {
         }
     }).pipeTo(new WritableStream({
         async write(data) {
+            // 在串行 write 里兼容仍投递 Blob 的环境，保持多帧先后顺序。
+            if (data instanceof Blob) data = await data.arrayBuffer();
             if (isDNS) return udpWriter?.write(data);
             if (remote) {
                 const w = remote.writable.getWriter();
@@ -5673,7 +5953,11 @@ async function handleWebSocket(request) {
                 return;
             }
 
-            if (data.byteLength < 24) return;
+            if (diag) diag.stage = (typeof data === 'string') ? '文本帧' : '正在解析首帧';
+            if (data.byteLength < 24) {
+                if (diag) diag.stage = '数据不足24字节';
+                return;
+            }
 
             // UUID验证 - 支持userID和userIDLow,匹配任意一个即通过
             const uuidBytes = new Uint8Array(data.slice(1, 17));
@@ -5684,7 +5968,11 @@ async function handleWebSocket(request) {
                 }
                 return true;
             };
-            if (!checkUUID(userID) && !(userIDLow && checkUUID(userIDLow))) return;
+            if (!checkUUID(userID) && !(userIDLow && checkUUID(userIDLow))) {
+                if (diag) diag.stage = 'UUID不匹配';
+                return;
+            }
+            if (diag) diag.stage = 'UUID匹配，正在解析请求头';
 
             const view = new DataView(data);
             const version = view.getUint8(0); // 提取版本号
@@ -5711,13 +5999,21 @@ async function handleWebSocket(request) {
                 for (let i = 0; i < 8; i++, pos += 2) ipv6.push(view.getUint16(pos).toString(16));
                 addr = ipv6.join(':');
             } else return;
+            if (diag) {
+                diag.templateHost = cmd === 1 && addr.toLowerCase() === 'www.gstatic.com' && port === 80;
+                diag.stage = banHosts.includes(addr) ? '目标受限' : '正在处理目标';
+            }
             if (banHosts.includes(addr)) throw new Error(`黑名单关闭 TCP 出站连接 ${addr}`);
             const header = new Uint8Array([version, 0]); // 使用提取的版本号
             const payload = data.slice(pos);
 
             // UDP DNS
             if (cmd === 2) {
-                if (port !== 53) return;
+                if (port !== 53) {
+                    if (diag) diag.stage = '不支持该UDP端口';
+                    return;
+                }
+                if (diag) diag.stage = 'DNS等待应答';
                 isDNS = true;
                 let sent = false;
                 const {
@@ -5750,6 +6046,7 @@ async function handleWebSocket(request) {
                                 result.length >> 8, result.length &
                                 0xff, ...result
                                 ]));
+                                if (diag) diag.stage = resp.ok ? 'DNS已回包' : 'DNS返回错误状态';
                                 sent = true;
                             }
                         } catch { }
@@ -5768,6 +6065,7 @@ async function handleWebSocket(request) {
             }
             const 启用SOCKS5全局反代 = (go2Socks5s.length > 0 && enableSocks) ? await useSocks5Pattern(addr) : null;
             // TCP连接
+            if (diag) diag.stage = '正在连接上游';
             let sock = null;
             if (启用SOCKS5全局反代) {
                 sock = enableHttp ? await httpConnect(addr, port) : await socks5Connect(addr, port);
@@ -5800,6 +6098,7 @@ async function handleWebSocket(request) {
             if (!sock) return;
 
             remote = sock;
+            if (diag) diag.stage = '上游已连接，尚未回包';
             const w = sock.writable.getWriter();
             await w.write(payload);
             w.releaseLock();
@@ -5811,17 +6110,34 @@ async function handleWebSocket(request) {
                         ws.send(sent ? chunk : new Uint8Array([...header, ...
                             new Uint8Array(chunk)
                         ]));
+                        if (diag && !sent) diag.stage = '上游已回包';
                         sent = true;
                     }
                 },
-                close: () => ws.readyState === 1 && ws.close(),
-                abort: () => ws.readyState === 1 && ws.close()
-            })).catch(() => { });
+                close: () => {
+                    finishDiag('上游关闭');
+                    if (ws.readyState === 1) ws.close();
+                },
+                abort: () => {
+                    finishDiag('上游中断');
+                    if (ws.readyState === 1) ws.close();
+                }
+            })).catch(() => finishDiag('上游流错误'));
         }
-    })).catch(() => { });
+    })).catch(() => finishDiag('请求处理错误'));
 
     return new Response(null, {
         status: 101,
         webSocket: client
     });
 }
+
+return worker;
+}
+
+const workerYaml = (() => {
+    const exports = {};
+    const module = { exports };
+    !function(e,t){"object"==typeof exports&&"undefined"!=typeof module?t(exports):"function"==typeof define&&define.amd?define(["exports"],t):t((e="undefined"!=typeof globalThis?globalThis:e||self).jsyaml={})}(this,function(e){"use strict";function t(e){return e&&e.__esModule&&Object.prototype.hasOwnProperty.call(e,"default")?e.default:e}var n,r,i,o,a,l,u,c,s,p,f,d,h,g,m,y,v,b,A,k,w,x,C,S,I,T,O,j,M,F,E,N,L,_,D,U,q,Y,K,R,H,B,P,W,$={},G={},Z={};function V(){if(n)return Z;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}function t(e){return null==e}return n=1,Z.isNothing=t,Z.isObject=function(t){return"object"===e(t)&&null!==t},Z.toArray=function(e){return Array.isArray(e)?e:t(e)?[]:[e]},Z.repeat=function(e,t){for(var n="",r=0;r<t;r+=1)n+=e;return n},Z.isNegativeZero=function(e){return 0===e&&Number.NEGATIVE_INFINITY===1/e},Z.extend=function(e,t){if(t)for(var n=Object.keys(t),r=0,i=n.length;r<i;r+=1){var o=n[r];e[o]=t[o]}return e},Z}function J(){if(i)return r;function e(e,t){var n="",r=e.reason||"(unknown reason)";return e.mark?(e.mark.name&&(n+='in "'+e.mark.name+'" '),n+="("+(e.mark.line+1)+":"+(e.mark.column+1)+")",!t&&e.mark.snippet&&(n+="\n\n"+e.mark.snippet),r+" "+n):r}function t(t,n){Error.call(this),this.name="YAMLException",this.reason=t,this.mark=n,this.message=e(this,!1),Error.captureStackTrace?Error.captureStackTrace(this,this.constructor):this.stack=(new Error).stack||""}return i=1,t.prototype=Object.create(Error.prototype),t.prototype.constructor=t,t.prototype.toString=function(t){return this.name+": "+e(this,t)},r=t}function z(){if(u)return l;u=1;var e=J(),t=["kind","multi","resolve","construct","instanceOf","predicate","represent","representName","defaultStyle","styleAliases"],n=["scalar","sequence","mapping"];return l=function(r,i){var o,a;if(i=i||{},Object.keys(i).forEach(function(n){if(-1===t.indexOf(n))throw new e('Unknown option "'+n+'" is met in definition of "'+r+'" YAML type.')}),this.options=i,this.tag=r,this.kind=i.kind||null,this.resolve=i.resolve||function(){return!0},this.construct=i.construct||function(e){return e},this.instanceOf=i.instanceOf||null,this.predicate=i.predicate||null,this.represent=i.represent||null,this.representName=i.representName||null,this.defaultStyle=i.defaultStyle||null,this.multi=i.multi||!1,this.styleAliases=(o=i.styleAliases||null,a={},null!==o&&Object.keys(o).forEach(function(e){o[e].forEach(function(t){a[String(t)]=e})}),a),-1===n.indexOf(this.kind))throw new e('Unknown kind "'+this.kind+'" is specified for "'+r+'" YAML type.')}}function Q(){if(s)return c;s=1;var e=J(),t=z();function n(e,t){var n=[];return e[t].forEach(function(e){var t=n.length;n.forEach(function(n,r){n.tag===e.tag&&n.kind===e.kind&&n.multi===e.multi&&(t=r)}),n[t]=e}),n}function r(e){return this.extend(e)}return r.prototype.extend=function(i){var o=[],a=[];if(i instanceof t)a.push(i);else if(Array.isArray(i))a=a.concat(i);else{if(!i||!Array.isArray(i.implicit)&&!Array.isArray(i.explicit))throw new e("Schema.extend argument should be a Type, [ Type ], or a schema definition ({ implicit: [...], explicit: [...] })");i.implicit&&(o=o.concat(i.implicit)),i.explicit&&(a=a.concat(i.explicit))}o.forEach(function(n){if(!(n instanceof t))throw new e("Specified list of YAML types (or a single Type object) contains a non-Type object.");if(n.loadKind&&"scalar"!==n.loadKind)throw new e("There is a non-scalar type in the implicit list of a schema. Implicit resolving of such types is not supported.");if(n.multi)throw new e("There is a multi type in the implicit list of a schema. Multi tags can only be listed as explicit.")}),a.forEach(function(n){if(!(n instanceof t))throw new e("Specified list of YAML types (or a single Type object) contains a non-Type object.")});var l=Object.create(r.prototype);return l.implicit=(this.implicit||[]).concat(o),l.explicit=(this.explicit||[]).concat(a),l.compiledImplicit=n(l,"implicit"),l.compiledExplicit=n(l,"explicit"),l.compiledTypeMap=function(){var e={scalar:{},sequence:{},mapping:{},fallback:{},multi:{scalar:[],sequence:[],mapping:[],fallback:[]}};function t(t){t.multi?(e.multi[t.kind].push(t),e.multi.fallback.push(t)):e[t.kind][t.tag]=e.fallback[t.tag]=t}for(var n=0,r=arguments.length;n<r;n+=1)arguments[n].forEach(t);return e}(l.compiledImplicit,l.compiledExplicit),l},c=r}function X(){if(f)return p;f=1;var e=z();return p=new e("tag:yaml.org,2002:str",{kind:"scalar",construct:function(e){return null!==e?e:""}})}function ee(){if(h)return d;h=1;var e=z();return d=new e("tag:yaml.org,2002:seq",{kind:"sequence",construct:function(e){return null!==e?e:[]}})}function te(){if(m)return g;m=1;var e=z();return g=new e("tag:yaml.org,2002:map",{kind:"mapping",construct:function(e){return null!==e?e:{}}})}function ne(){if(v)return y;v=1;var e=Q();return y=new e({explicit:[X(),ee(),te()]})}function re(){if(A)return b;A=1;var e=z();return b=new e("tag:yaml.org,2002:null",{kind:"scalar",resolve:function(e){if(null===e)return!0;var t=e.length;return 1===t&&"~"===e||4===t&&("null"===e||"Null"===e||"NULL"===e)},construct:function(){return null},predicate:function(e){return null===e},represent:{canonical:function(){return"~"},lowercase:function(){return"null"},uppercase:function(){return"NULL"},camelcase:function(){return"Null"},empty:function(){return""}},defaultStyle:"lowercase"})}function ie(){if(w)return k;w=1;var e=z();return k=new e("tag:yaml.org,2002:bool",{kind:"scalar",resolve:function(e){if(null===e)return!1;var t=e.length;return 4===t&&("true"===e||"True"===e||"TRUE"===e)||5===t&&("false"===e||"False"===e||"FALSE"===e)},construct:function(e){return"true"===e||"True"===e||"TRUE"===e},predicate:function(e){return"[object Boolean]"===Object.prototype.toString.call(e)},represent:{lowercase:function(e){return e?"true":"false"},uppercase:function(e){return e?"TRUE":"FALSE"},camelcase:function(e){return e?"True":"False"}},defaultStyle:"lowercase"})}function oe(){if(C)return x;C=1;var e=V(),t=z();function n(e){return e>=48&&e<=57||e>=65&&e<=70||e>=97&&e<=102}function r(e){return e>=48&&e<=55}function i(e){return e>=48&&e<=57}function o(e){var t=e,n=1,r=t[0];if("-"!==r&&"+"!==r||("-"===r&&(n=-1),r=(t=t.slice(1))[0]),"0"===t)return 0;if("0"===r){if("b"===t[1])return n*parseInt(t.slice(2),2);if("x"===t[1])return n*parseInt(t.slice(2),16);if("o"===t[1])return n*parseInt(t.slice(2),8)}return n*parseInt(t,10)}return x=new t("tag:yaml.org,2002:int",{kind:"scalar",resolve:function(e){if(null===e)return!1;var t=e.length,a=0,l=!1;if(!t)return!1;var u=e[a];if("-"!==u&&"+"!==u||(u=e[++a]),"0"===u){if(a+1===t)return!0;if("b"===(u=e[++a])){for(a++;a<t;a++){if("0"!==(u=e[a])&&"1"!==u)return!1;l=!0}return l&&isFinite(o(e))}if("x"===u){for(a++;a<t;a++){if(!n(e.charCodeAt(a)))return!1;l=!0}return l&&isFinite(o(e))}if("o"===u){for(a++;a<t;a++){if(!r(e.charCodeAt(a)))return!1;l=!0}return l&&isFinite(o(e))}}for(;a<t;a++){if(!i(e.charCodeAt(a)))return!1;l=!0}return!!l&&isFinite(o(e))},construct:function(e){return o(e)},predicate:function(t){return"[object Number]"===Object.prototype.toString.call(t)&&t%1==0&&!e.isNegativeZero(t)},represent:{binary:function(e){return e>=0?"0b"+e.toString(2):"-0b"+e.toString(2).slice(1)},octal:function(e){return e>=0?"0o"+e.toString(8):"-0o"+e.toString(8).slice(1)},decimal:function(e){return e.toString(10)},hexadecimal:function(e){return e>=0?"0x"+e.toString(16).toUpperCase():"-0x"+e.toString(16).toUpperCase().slice(1)}},defaultStyle:"decimal",styleAliases:{binary:[2,"bin"],octal:[8,"oct"],decimal:[10,"dec"],hexadecimal:[16,"hex"]}})}function ae(){if(I)return S;I=1;var e=V(),t=z(),n=new RegExp("^(?:[-+]?(?:[0-9]+)(?:\\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|\\.[0-9]+(?:[eE][-+]?[0-9]+)?|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$"),r=new RegExp("^(?:[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");var i=/^[-+]?[0-9]+e/;return S=new t("tag:yaml.org,2002:float",{kind:"scalar",resolve:function(e){return null!==e&&(!!n.test(e)&&(!!isFinite(parseFloat(e,10))||r.test(e)))},construct:function(e){var t=e.toLowerCase(),n="-"===t[0]?-1:1;return"+-".indexOf(t[0])>=0&&(t=t.slice(1)),".inf"===t?1===n?Number.POSITIVE_INFINITY:Number.NEGATIVE_INFINITY:".nan"===t?NaN:n*parseFloat(t,10)},predicate:function(t){return"[object Number]"===Object.prototype.toString.call(t)&&(t%1!=0||e.isNegativeZero(t))},represent:function(t,n){if(isNaN(t))switch(n){case"lowercase":return".nan";case"uppercase":return".NAN";case"camelcase":return".NaN"}else if(Number.POSITIVE_INFINITY===t)switch(n){case"lowercase":return".inf";case"uppercase":return".INF";case"camelcase":return".Inf"}else if(Number.NEGATIVE_INFINITY===t)switch(n){case"lowercase":return"-.inf";case"uppercase":return"-.INF";case"camelcase":return"-.Inf"}else if(e.isNegativeZero(t))return"-0.0";var r=t.toString(10);return i.test(r)?r.replace("e",".e"):r},defaultStyle:"lowercase"})}function le(){return O?T:(O=1,T=ne().extend({implicit:[re(),ie(),oe(),ae()]}))}function ue(){return M?j:(M=1,j=le())}function ce(){if(E)return F;E=1;var e=z(),t=new RegExp("^([0-9][0-9][0-9][0-9])-([0-9][0-9])-([0-9][0-9])$"),n=new RegExp("^([0-9][0-9][0-9][0-9])-([0-9][0-9]?)-([0-9][0-9]?)(?:[Tt]|[ \\t]+)([0-9][0-9]?):([0-9][0-9]):([0-9][0-9])(?:\\.([0-9]*))?(?:[ \\t]*(Z|([-+])([0-9][0-9]?)(?::([0-9][0-9]))?))?$");return F=new e("tag:yaml.org,2002:timestamp",{kind:"scalar",resolve:function(e){return null!==e&&(null!==t.exec(e)||null!==n.exec(e))},construct:function(e){var r=0,i=null,o=t.exec(e);if(null===o&&(o=n.exec(e)),null===o)throw new Error("Date resolve error");var a=+o[1],l=+o[2]-1,u=+o[3];if(!o[4])return new Date(Date.UTC(a,l,u));var c=+o[4],s=+o[5],p=+o[6];if(o[7]){for(r=o[7].slice(0,3);r.length<3;)r+="0";r=+r}o[9]&&(i=6e4*(60*+o[10]+ +(o[11]||0)),"-"===o[9]&&(i=-i));var f=new Date(Date.UTC(a,l,u,c,s,p,r));return i&&f.setTime(f.getTime()-i),f},instanceOf:Date,represent:function(e){return e.toISOString()}})}function se(){if(L)return N;L=1;var e=z();return N=new e("tag:yaml.org,2002:merge",{kind:"scalar",resolve:function(e){return"<<"===e||null===e}})}function pe(){if(D)return _;D=1;var e=z(),t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\n\r";return _=new e("tag:yaml.org,2002:binary",{kind:"scalar",resolve:function(e){if(null===e)return!1;for(var n=0,r=e.length,i=t,o=0;o<r;o++){var a=i.indexOf(e.charAt(o));if(!(a>64)){if(a<0)return!1;n+=6}}return n%8==0},construct:function(e){for(var n=e.replace(/[\r\n=]/g,""),r=n.length,i=t,o=0,a=[],l=0;l<r;l++)l%4==0&&l&&(a.push(o>>16&255),a.push(o>>8&255),a.push(255&o)),o=o<<6|i.indexOf(n.charAt(l));var u=r%4*6;return 0===u?(a.push(o>>16&255),a.push(o>>8&255),a.push(255&o)):18===u?(a.push(o>>10&255),a.push(o>>2&255)):12===u&&a.push(o>>4&255),new Uint8Array(a)},predicate:function(e){return"[object Uint8Array]"===Object.prototype.toString.call(e)},represent:function(e){for(var n="",r=0,i=e.length,o=t,a=0;a<i;a++)a%3==0&&a&&(n+=o[r>>18&63],n+=o[r>>12&63],n+=o[r>>6&63],n+=o[63&r]),r=(r<<8)+e[a];var l=i%3;return 0===l?(n+=o[r>>18&63],n+=o[r>>12&63],n+=o[r>>6&63],n+=o[63&r]):2===l?(n+=o[r>>10&63],n+=o[r>>4&63],n+=o[r<<2&63],n+=o[64]):1===l&&(n+=o[r>>2&63],n+=o[r<<4&63],n+=o[64],n+=o[64]),n}})}function fe(){if(q)return U;q=1;var e=z(),t=Object.prototype.hasOwnProperty,n=Object.prototype.toString;return U=new e("tag:yaml.org,2002:omap",{kind:"sequence",resolve:function(e){if(null===e)return!0;for(var r={},i=e,o=0,a=i.length;o<a;o+=1){var l=i[o],u=!1;if("[object Object]"!==n.call(l))return!1;var c=void 0;for(c in l)if(t.call(l,c)){if(u)return!1;u=!0}if(!u)return!1;if(t.call(r,c))return!1;Object.defineProperty(r,c,{value:!0})}return!0},construct:function(e){return null!==e?e:[]}})}function de(){if(K)return Y;K=1;var e=z(),t=Object.prototype.toString;return Y=new e("tag:yaml.org,2002:pairs",{kind:"sequence",resolve:function(e){if(null===e)return!0;for(var n=e,r=new Array(n.length),i=0,o=n.length;i<o;i+=1){var a=n[i];if("[object Object]"!==t.call(a))return!1;var l=Object.keys(a);if(1!==l.length)return!1;r[i]=[l[0],a[l[0]]]}return!0},construct:function(e){if(null===e)return[];for(var t=e,n=new Array(t.length),r=0,i=t.length;r<i;r+=1){var o=t[r],a=Object.keys(o);n[r]=[a[0],o[a[0]]]}return n}})}function he(){if(H)return R;H=1;var e=z(),t=Object.prototype.hasOwnProperty;return R=new e("tag:yaml.org,2002:set",{kind:"mapping",resolve:function(e){if(null===e)return!0;var n=e;for(var r in n)if(t.call(n,r)&&null!==n[r])return!1;return!0},construct:function(e){return null!==e?e:{}}})}function ge(){return P?B:(P=1,B=ue().extend({implicit:[ce(),se()],explicit:[pe(),fe(),de(),he()]}))}function me(){if(W)return G;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}W=1;var t=V(),n=J(),r=function(){if(a)return o;a=1;var e=V();function t(e,t,n,r,i){var o="",a="",l=Math.floor(i/2)-1;return r-t>l&&(t=r-l+(o=" ... ").length),n-r>l&&(n=r+l-(a=" ...").length),{str:o+e.slice(t,n).replace(/\t/g,"→")+a,pos:r-t+o.length}}function n(t,n){return e.repeat(" ",n-t.length)+t}return o=function(r,i){if(i=Object.create(i||null),!r.buffer)return null;i.maxLength||(i.maxLength=79),"number"!=typeof i.indent&&(i.indent=1),"number"!=typeof i.linesBefore&&(i.linesBefore=3),"number"!=typeof i.linesAfter&&(i.linesAfter=2);for(var o,a=/\r?\n|\r|\0/g,l=[0],u=[],c=-1;o=a.exec(r.buffer);)u.push(o.index),l.push(o.index+o[0].length),r.position<=o.index&&c<0&&(c=l.length-2);c<0&&(c=l.length-1);for(var s="",p=Math.min(r.line+i.linesAfter,u.length).toString().length,f=i.maxLength-(i.indent+p+3),d=1;d<=i.linesBefore&&!(c-d<0);d++){var h=t(r.buffer,l[c-d],u[c-d],r.position-(l[c]-l[c-d]),f);s=e.repeat(" ",i.indent)+n((r.line-d+1).toString(),p)+" | "+h.str+"\n"+s}var g=t(r.buffer,l[c],u[c],r.position,f);s+=e.repeat(" ",i.indent)+n((r.line+1).toString(),p)+" | "+g.str+"\n",s+=e.repeat("-",i.indent+p+3+g.pos)+"^\n";for(var m=1;m<=i.linesAfter&&!(c+m>=u.length);m++){var y=t(r.buffer,l[c+m],u[c+m],r.position-(l[c]-l[c+m]),f);s+=e.repeat(" ",i.indent)+n((r.line+m+1).toString(),p)+" | "+y.str+"\n"}return s.replace(/\n$/,"")}}(),i=ge(),l=Object.prototype.hasOwnProperty,u=/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/,c=/[\x85\u2028\u2029]/,s=/[,\[\]{}]/,p=/^(?:!|!!|![0-9A-Za-z-]+!)$/,f=/^(?:!|[^,\[\]{}])(?:%[0-9a-f]{2}|[0-9a-z\-#;/?:@&=+$,_.!~*'()\[\]])*$/i;function d(e){return Object.prototype.toString.call(e)}function h(e){return 10===e||13===e}function g(e){return 9===e||32===e}function m(e){return 9===e||32===e||10===e||13===e}function y(e){return 44===e||91===e||93===e||123===e||125===e}function v(e){if(e>=48&&e<=57)return e-48;var t=32|e;return t>=97&&t<=102?t-97+10:-1}function b(e){return 120===e?2:117===e?4:85===e?8:0}function A(e){return e>=48&&e<=57?e-48:-1}function k(e){switch(e){case 48:return"\0";case 97:return" ";case 98:return"\b";case 116:case 9:return"\t";case 110:return"\n";case 118:return"\v";case 102:return"\f";case 114:return"\r";case 101:return"";case 32:return" ";case 34:return'"';case 47:return"/";case 92:return"\\";case 78:return"";case 95:return" ";case 76:return"\u2028";case 80:return"\u2029";default:return""}}function w(e){return e<=65535?String.fromCharCode(e):String.fromCharCode(55296+(e-65536>>10),56320+(e-65536&1023))}function x(e,t,n){"__proto__"===t?Object.defineProperty(e,t,{configurable:!0,enumerable:!0,writable:!0,value:n}):e[t]=n}for(var C=new Array(256),S=new Array(256),I=0;I<256;I++)C[I]=k(I)?1:0,S[I]=k(I);function T(e,t){this.input=e,this.filename=t.filename||null,this.schema=t.schema||i,this.onWarning=t.onWarning||null,this.legacy=t.legacy||!1,this.json=t.json||!1,this.listener=t.listener||null,this.maxDepth="number"==typeof t.maxDepth?t.maxDepth:100,this.maxTotalMergeKeys="number"==typeof t.maxTotalMergeKeys?t.maxTotalMergeKeys:1e4,this.implicitTypes=this.schema.compiledImplicit,this.typeMap=this.schema.compiledTypeMap,this.length=e.length,this.position=0,this.line=0,this.lineStart=0,this.lineIndent=0,this.depth=0,this.totalMergeKeys=0,this.firstTabInLine=-1,this.documents=[],this.anchorMapTransactions=[]}function O(e,t){var i={name:e.filename,buffer:e.input.slice(0,-1),position:e.position,line:e.line,column:e.position-e.lineStart};return i.snippet=r(i),new n(t,i)}function j(e,t){throw O(e,t)}function M(e,t){e.onWarning&&e.onWarning.call(null,O(e,t))}function F(e,t,n){var r=e.anchorMapTransactions;if(0!==r.length){var i=r[r.length-1];l.call(i,t)||(i[t]={existed:l.call(e.anchorMap,t),value:e.anchorMap[t]})}e.anchorMap[t]=n}function E(e){return{position:e.position,line:e.line,lineStart:e.lineStart,lineIndent:e.lineIndent,firstTabInLine:e.firstTabInLine,tag:e.tag,anchor:e.anchor,kind:e.kind,result:e.result}}function N(e,t){e.position=t.position,e.line=t.line,e.lineStart=t.lineStart,e.lineIndent=t.lineIndent,e.firstTabInLine=t.firstTabInLine,e.tag=t.tag,e.anchor=t.anchor,e.kind=t.kind,e.result=t.result}var L={YAML:function(e,t,n){null!==e.version&&j(e,"duplication of %YAML directive"),1!==n.length&&j(e,"YAML directive accepts exactly one argument");var r=/^([0-9]+)\.([0-9]+)$/.exec(n[0]);null===r&&j(e,"ill-formed argument of the YAML directive");var i=parseInt(r[1],10),o=parseInt(r[2],10);1!==i&&j(e,"unacceptable YAML version of the document"),e.version=n[0],e.checkLineBreaks=o<2,1!==o&&2!==o&&M(e,"unsupported YAML version of the document")},TAG:function(e,t,n){var r;2!==n.length&&j(e,"TAG directive accepts exactly two arguments");var i=n[0];r=n[1],p.test(i)||j(e,"ill-formed tag handle (first argument) of the TAG directive"),l.call(e.tagMap,i)&&j(e,'there is a previously declared suffix for "'+i+'" tag handle'),f.test(r)||j(e,"ill-formed tag prefix (second argument) of the TAG directive");try{r=decodeURIComponent(r)}catch(t){j(e,"tag prefix is malformed: "+r)}e.tagMap[i]=r}};function _(e,t,n,r){if(t<n){var i=e.input.slice(t,n);if(r)for(var o=0,a=i.length;o<a;o+=1){var l=i.charCodeAt(o);9===l||l>=32&&l<=1114111||j(e,"expected valid JSON character")}else u.test(i)&&j(e,"the stream contains non-printable characters");e.result+=i}}function D(e){e.totalMergeKeys++,-1!==e.maxTotalMergeKeys&&e.totalMergeKeys>e.maxTotalMergeKeys&&j(e,"merge keys exceeded maxTotalMergeKeys ("+e.maxTotalMergeKeys+")")}function U(e,n,r,i){t.isObject(r)||j(e,"cannot merge mappings; the provided source object is unacceptable"),D(e);for(var o=Object.keys(r),a=0,u=o.length;a<u;a+=1){var c=o[a];D(e),l.call(n,c)||(x(n,c,r[c]),i[c]=!0)}}function q(t,n,r,i,o,a,u,c,s){var p=function(t){if(Array.isArray(t)){for(var n="",r=0;r<t.length;r++){if(20===r||256===n.length)return n+"...";var i=t[r];if(Array.isArray(i))return null;r>0&&(n+=",");var o=256-n.length;if(null==i)i="";else if("object"===e(i)){var a=d(i);"[object Object]"===a?i="[object Object]":"[object Uint8Array]"===a&&(i="[Binary]")}var l=String(i);if(l.length>o)return n+l.slice(0,o)+"...";n+=l}return n}if("object"===e(t)&&null!==t){var u=d(t);if("[object Object]"===u)return"[object Object]";if("[object Uint8Array]"===u)return null}return String(t)}(o);if(null===p&&j(t,Array.isArray(o)?"nested arrays are not supported inside keys":"binary keys are not supported"),o=p,null===n&&(n={}),"tag:yaml.org,2002:merge"===i)if(Array.isArray(a)){a.length>100&&j(t,"abnormal merge sequence size");for(var f=0,h=a.length;f<h;f+=1)U(t,n,a[f],r)}else U(t,n,a,r);else t.json||l.call(r,o)||!l.call(n,o)||(t.line=u||t.line,t.lineStart=c||t.lineStart,t.position=s||t.position,j(t,"duplicated mapping key")),x(n,o,a),delete r[o];return n}function Y(e){var t=e.input.charCodeAt(e.position);10===t?e.position++:13===t?(e.position++,10===e.input.charCodeAt(e.position)&&e.position++):j(e,"a line break is expected"),e.line+=1,e.lineStart=e.position,e.firstTabInLine=-1}function K(e,t,n){for(var r=0,i=e.input.charCodeAt(e.position);0!==i;){for(;g(i);)9===i&&-1===e.firstTabInLine&&(e.firstTabInLine=e.position),i=e.input.charCodeAt(++e.position);if(t&&35===i)do{i=e.input.charCodeAt(++e.position)}while(10!==i&&13!==i&&0!==i);if(!h(i))break;for(Y(e),i=e.input.charCodeAt(e.position),r++,e.lineIndent=0;32===i;)e.lineIndent++,i=e.input.charCodeAt(++e.position)}return-1!==n&&0!==r&&e.lineIndent<n&&M(e,"deficient indentation"),r}function R(e){var t=e.position,n=e.input.charCodeAt(t);return!(45!==n&&46!==n||n!==e.input.charCodeAt(t+1)||n!==e.input.charCodeAt(t+2)||(t+=3,0!==(n=e.input.charCodeAt(t))&&!m(n)))}function H(e,n){1===n?e.result+=" ":n>1&&(e.result+=t.repeat("\n",n-1))}function B(e,t){var n=e.tag,r=e.anchor,i=[],o=!1;if(-1!==e.firstTabInLine)return!1;null!==e.anchor&&F(e,e.anchor,i);for(var a=e.input.charCodeAt(e.position);0!==a&&(-1!==e.firstTabInLine&&(e.position=e.firstTabInLine,j(e,"tab characters must not be used in indentation")),45===a);){if(!m(e.input.charCodeAt(e.position+1)))break;if(o=!0,e.position++,K(e,!0,-1)&&e.lineIndent<=t)i.push(null),a=e.input.charCodeAt(e.position);else{var l=e.line;if(Q(e,t,3,!1,!0),i.push(e.result),K(e,!0,-1),a=e.input.charCodeAt(e.position),(e.line===l||e.lineIndent>t)&&0!==a)j(e,"bad indentation of a sequence entry");else if(e.lineIndent<t)break}}return!!o&&(e.tag=n,e.anchor=r,e.kind="sequence",e.result=i,!0)}function P(e,t,n){var r,i,o,a,l=e.tag,u=e.anchor,c={},s=Object.create(null),p=null,f=null,d=null,h=!1,y=!1;if(-1!==e.firstTabInLine)return!1;null!==e.anchor&&F(e,e.anchor,c);for(var v=e.input.charCodeAt(e.position);0!==v;){h||-1===e.firstTabInLine||(e.position=e.firstTabInLine,j(e,"tab characters must not be used in indentation"));var b=e.input.charCodeAt(e.position+1),A=e.line;if(63!==v&&58!==v||!m(b)){if(i=e.line,o=e.lineStart,a=e.position,!Q(e,n,2,!1,!0))break;if(e.line===A){for(v=e.input.charCodeAt(e.position);g(v);)v=e.input.charCodeAt(++e.position);if(58===v)m(v=e.input.charCodeAt(++e.position))||j(e,"a whitespace character is expected after the key-value separator within a block mapping"),h&&(q(e,c,s,p,f,null,i,o,a),p=f=d=null),y=!0,h=!1,r=!1,p=e.tag,f=e.result;else{if(!y)return e.tag=l,e.anchor=u,!0;j(e,"can not read an implicit mapping pair; a colon is missed")}}else{if(!y)return e.tag=l,e.anchor=u,!0;j(e,"can not read a block mapping entry; a multiline key may not be an implicit key")}}else 63===v?(h&&(q(e,c,s,p,f,null,i,o,a),p=f=d=null),y=!0,h=!0,r=!0):h?(h=!1,r=!0):j(e,"incomplete explicit mapping pair; a key node is missed; or followed by a non-tabulated empty line"),e.position+=1,v=b;if((e.line===A||e.lineIndent>t)&&(h&&(i=e.line,o=e.lineStart,a=e.position),Q(e,t,4,!0,r)&&(h?f=e.result:d=e.result),h||(q(e,c,s,p,f,d,i,o,a),p=f=d=null),K(e,!0,-1),v=e.input.charCodeAt(e.position)),(e.line===A||e.lineIndent>t)&&0!==v)j(e,"bad indentation of a mapping entry");else if(e.lineIndent<t)break}return h&&q(e,c,s,p,f,null,i,o,a),y&&(e.tag=l,e.anchor=u,e.kind="mapping",e.result=c),y}function $(e){var t,n,r=!1,i=!1,o=e.input.charCodeAt(e.position);if(33!==o)return!1;null!==e.tag&&j(e,"duplication of a tag property"),60===(o=e.input.charCodeAt(++e.position))?(r=!0,o=e.input.charCodeAt(++e.position)):33===o?(i=!0,t="!!",o=e.input.charCodeAt(++e.position)):t="!";var a=e.position;if(r){do{o=e.input.charCodeAt(++e.position)}while(0!==o&&62!==o);e.position<e.length?(n=e.input.slice(a,e.position),o=e.input.charCodeAt(++e.position)):j(e,"unexpected end of the stream within a verbatim tag")}else{for(;0!==o&&!m(o);)33===o&&(i?j(e,"tag suffix cannot contain exclamation marks"):(t=e.input.slice(a-1,e.position+1),p.test(t)||j(e,"named tag handle cannot contain such characters"),i=!0,a=e.position+1)),o=e.input.charCodeAt(++e.position);n=e.input.slice(a,e.position),s.test(n)&&j(e,"tag suffix cannot contain flow indicator characters")}n&&!f.test(n)&&j(e,"tag name cannot contain such characters: "+n);try{n=decodeURIComponent(n)}catch(t){j(e,"tag name is malformed: "+n)}return r?e.tag=n:l.call(e.tagMap,t)?e.tag=e.tagMap[t]+n:"!"===t?e.tag="!"+n:"!!"===t?e.tag="tag:yaml.org,2002:"+n:j(e,'undeclared tag handle "'+t+'"'),!0}function Z(e){var t=e.input.charCodeAt(e.position);if(38!==t)return!1;null!==e.anchor&&j(e,"duplication of an anchor property"),t=e.input.charCodeAt(++e.position);for(var n=e.position;0!==t&&!m(t)&&!y(t);)t=e.input.charCodeAt(++e.position);return e.position===n&&j(e,"name of an anchor node must contain at least one character"),e.anchor=e.input.slice(n,e.position),!0}function z(e,t,n,r){var i=E(e);return function(e){e.anchorMapTransactions.push(Object.create(null))}(e),N(e,t),e.tag=null,e.anchor=null,e.kind=null,e.result=null,P(e,n,r)&&"mapping"===e.kind?(function(e){var t=e.anchorMapTransactions.pop(),n=e.anchorMapTransactions;if(0!==n.length)for(var r=n[n.length-1],i=Object.keys(t),o=0,a=i.length;o<a;o+=1){var u=i[o];l.call(r,u)||(r[u]=t[u])}}(e),!0):(function(e){for(var t=e.anchorMapTransactions.pop(),n=Object.keys(t),r=n.length-1;r>=0;r-=1){var i=t[n[r]];i.existed?e.anchorMap[n[r]]=i.value:delete e.anchorMap[n[r]]}}(e),N(e,i),!1)}function Q(e,n,r,i,o){var a,u,c,s,p,f=1,d=!1,k=!1,x=null;e.depth>=e.maxDepth&&j(e,"nesting exceeded maxDepth ("+e.maxDepth+")"),e.depth+=1,null!==e.listener&&e.listener("open",e),e.tag=null,e.anchor=null,e.kind=null,e.result=null;var I=a=u=4===r||3===r;if(i&&K(e,!0,-1)&&(d=!0,e.lineIndent>n?f=1:e.lineIndent===n?f=0:e.lineIndent<n&&(f=-1)),1===f)for(;;){var T=e.input.charCodeAt(e.position),O=E(e);if(d&&(33===T&&null!==e.tag||38===T&&null!==e.anchor))break;if(!$(e)&&!Z(e))break;null===x&&(x=O),K(e,!0,-1)?(d=!0,u=I,e.lineIndent>n?f=1:e.lineIndent===n?f=0:e.lineIndent<n&&(f=-1)):u=!1}if(u&&(u=d||o),1===f||4===r)if(s=1===r||2===r?n:n+1,p=e.position-e.lineStart,1===f)if(u&&(B(e,p)||P(e,p,s))||function(e,t){var n,r,i,o,a,l,u,c,s,p,f,d=!0,h=e.tag,g=e.anchor,y=Object.create(null),v=e.input.charCodeAt(e.position);if(91===v)a=93,c=!1,o=[];else{if(123!==v)return!1;a=125,c=!0,o={}}for(null!==e.anchor&&F(e,e.anchor,o),v=e.input.charCodeAt(++e.position);0!==v;){if(K(e,!0,t),(v=e.input.charCodeAt(e.position))===a)return e.position++,e.tag=h,e.anchor=g,e.kind=c?"mapping":"sequence",e.result=o,!0;d?44===v&&j(e,"expected the node content, but found ','"):j(e,"missed comma between flow collection entries"),f=null,l=u=!1,63===v&&m(e.input.charCodeAt(e.position+1))&&(l=u=!0,e.position++,K(e,!0,t)),n=e.line,r=e.lineStart,i=e.position,Q(e,t,1,!1,!0),p=e.tag,s=e.result,K(e,!0,t),v=e.input.charCodeAt(e.position),!u&&e.line!==n||58!==v||(l=!0,v=e.input.charCodeAt(++e.position),K(e,!0,t),Q(e,t,1,!1,!0),f=e.result),c?q(e,o,y,p,s,f,n,r,i):l?o.push(q(e,null,y,p,s,f,n,r,i)):o.push(s),K(e,!0,t),44===(v=e.input.charCodeAt(e.position))?(d=!0,v=e.input.charCodeAt(++e.position)):d=!1}j(e,"unexpected end of the stream within a flow collection")}(e,s))k=!0;else{var M=e.input.charCodeAt(e.position);null!==x&&I&&!u&&124!==M&&62!==M&&z(e,x,x.position-x.lineStart,s)||a&&function(e,n){var r,i,o=1,a=!1,l=!1,u=n,c=0,s=!1,p=e.input.charCodeAt(e.position);if(124===p)r=!1;else{if(62!==p)return!1;r=!0}for(e.kind="scalar",e.result="";0!==p;)if(43===(p=e.input.charCodeAt(++e.position))||45===p)1===o?o=43===p?3:2:j(e,"repeat of a chomping mode identifier");else{if(!((i=A(p))>=0))break;0===i?j(e,"bad explicit indentation width of a block scalar; it cannot be less than one"):l?j(e,"repeat of an indentation width identifier"):(u=n+i-1,l=!0)}if(g(p)){do{p=e.input.charCodeAt(++e.position)}while(g(p));if(35===p)do{p=e.input.charCodeAt(++e.position)}while(!h(p)&&0!==p)}for(;0!==p;){for(Y(e),e.lineIndent=0,p=e.input.charCodeAt(e.position);(!l||e.lineIndent<u)&&32===p;)e.lineIndent++,p=e.input.charCodeAt(++e.position);if(!l&&e.lineIndent>u&&(u=e.lineIndent),h(p))c++;else{if(l||0!==u||j(e,"missing indentation for block scalar"),e.lineIndent<u){3===o?e.result+=t.repeat("\n",a?1+c:c):1===o&&a&&(e.result+="\n");break}r?g(p)?(s=!0,e.result+=t.repeat("\n",a?1+c:c)):s?(s=!1,e.result+=t.repeat("\n",c+1)):0===c?a&&(e.result+=" "):e.result+=t.repeat("\n",c):e.result+=t.repeat("\n",a?1+c:c),a=!0,l=!0,c=0;for(var f=e.position;!h(p)&&0!==p;)p=e.input.charCodeAt(++e.position);_(e,f,e.position,!1)}}return!0}(e,s)||function(e,t){var n,r,i=e.input.charCodeAt(e.position);if(39!==i)return!1;for(e.kind="scalar",e.result="",e.position++,n=r=e.position;0!==(i=e.input.charCodeAt(e.position));)if(39===i){if(_(e,n,e.position,!0),39!==(i=e.input.charCodeAt(++e.position)))return!0;n=e.position,e.position++,r=e.position}else h(i)?(_(e,n,r,!0),H(e,K(e,!1,t)),n=r=e.position):e.position===e.lineStart&&R(e)?j(e,"unexpected end of the document within a single quoted scalar"):(e.position++,g(i)||(r=e.position));j(e,"unexpected end of the stream within a single quoted scalar")}(e,s)||function(e,t){var n,r,i,o=e.input.charCodeAt(e.position);if(34!==o)return!1;for(e.kind="scalar",e.result="",e.position++,n=r=e.position;0!==(o=e.input.charCodeAt(e.position));){if(34===o)return _(e,n,e.position,!0),e.position++,!0;if(92===o){if(_(e,n,e.position,!0),h(o=e.input.charCodeAt(++e.position)))K(e,!1,t);else if(o<256&&C[o])e.result+=S[o],e.position++;else if((i=b(o))>0){for(var a=i,l=0;a>0;a--)(i=v(o=e.input.charCodeAt(++e.position)))>=0?l=(l<<4)+i:j(e,"expected hexadecimal character");e.result+=w(l),e.position++}else j(e,"unknown escape sequence");n=r=e.position}else h(o)?(_(e,n,r,!0),H(e,K(e,!1,t)),n=r=e.position):e.position===e.lineStart&&R(e)?j(e,"unexpected end of the document within a double quoted scalar"):(e.position++,g(o)||(r=e.position))}j(e,"unexpected end of the stream within a double quoted scalar")}(e,s)?k=!0:!function(e){var t=e.input.charCodeAt(e.position);if(42!==t)return!1;t=e.input.charCodeAt(++e.position);for(var n=e.position;0!==t&&!m(t)&&!y(t);)t=e.input.charCodeAt(++e.position);e.position===n&&j(e,"name of an alias node must contain at least one character");var r=e.input.slice(n,e.position);return l.call(e.anchorMap,r)||j(e,'unidentified alias "'+r+'"'),e.result=e.anchorMap[r],K(e,!0,-1),!0}(e)?function(e,t,n){var r,i,o,a,l,u,c=e.kind,s=e.result,p=e.input.charCodeAt(e.position);if(m(p)||y(p)||35===p||38===p||42===p||33===p||124===p||62===p||39===p||34===p||37===p||64===p||96===p)return!1;if(63===p||45===p){var f=e.input.charCodeAt(e.position+1);if(m(f)||n&&y(f))return!1}for(e.kind="scalar",e.result="",r=i=e.position,o=!1;0!==p;){if(58===p){var d=e.input.charCodeAt(e.position+1);if(m(d)||n&&y(d))break}else if(35===p){if(m(e.input.charCodeAt(e.position-1)))break}else{if(e.position===e.lineStart&&R(e)||n&&y(p))break;if(h(p)){if(a=e.line,l=e.lineStart,u=e.lineIndent,K(e,!1,-1),e.lineIndent>=t){o=!0,p=e.input.charCodeAt(e.position);continue}e.position=i,e.line=a,e.lineStart=l,e.lineIndent=u;break}}o&&(_(e,r,i,!1),H(e,e.line-a),r=i=e.position,o=!1),g(p)||(i=e.position+1),p=e.input.charCodeAt(++e.position)}return _(e,r,i,!1),!!e.result||(e.kind=c,e.result=s,!1)}(e,s,1===r)&&(k=!0,null===e.tag&&(e.tag="?")):(k=!0,null===e.tag&&null===e.anchor||j(e,"alias node should not have any properties")),null!==e.anchor&&F(e,e.anchor,e.result)}else 0===f&&(k=u&&B(e,p));if(null===e.tag)null!==e.anchor&&F(e,e.anchor,e.result);else if("?"===e.tag){null!==e.result&&"scalar"!==e.kind&&j(e,'unacceptable node kind for !<?> tag; it should be "scalar", not "'+e.kind+'"');for(var N=0,L=e.implicitTypes.length;N<L;N+=1)if((c=e.implicitTypes[N]).resolve(e.result)){e.result=c.construct(e.result),e.tag=c.tag,null!==e.anchor&&F(e,e.anchor,e.result);break}}else if("!"!==e.tag){if(l.call(e.typeMap[e.kind||"fallback"],e.tag))c=e.typeMap[e.kind||"fallback"][e.tag];else{c=null;for(var D=e.typeMap.multi[e.kind||"fallback"],U=0,W=D.length;U<W;U+=1)if(e.tag.slice(0,D[U].tag.length)===D[U].tag){c=D[U];break}}c||j(e,"unknown tag !<"+e.tag+">"),null!==e.result&&c.kind!==e.kind&&j(e,"unacceptable node kind for !<"+e.tag+'> tag; it should be "'+c.kind+'", not "'+e.kind+'"'),c.resolve(e.result,e.tag)?(e.result=c.construct(e.result,e.tag),null!==e.anchor&&F(e,e.anchor,e.result)):j(e,"cannot resolve a node with !<"+e.tag+"> explicit tag")}return null!==e.listener&&e.listener("close",e),e.depth-=1,null!==e.tag||null!==e.anchor||k}function X(e){var t,n=e.position,r=!1;for(e.version=null,e.checkLineBreaks=e.legacy,e.tagMap=Object.create(null),e.anchorMap=Object.create(null);0!==(t=e.input.charCodeAt(e.position))&&(K(e,!0,-1),t=e.input.charCodeAt(e.position),!(e.lineIndent>0||37!==t));){r=!0,t=e.input.charCodeAt(++e.position);for(var i=e.position;0!==t&&!m(t);)t=e.input.charCodeAt(++e.position);var o=e.input.slice(i,e.position),a=[];for(o.length<1&&j(e,"directive name must not be less than one character in length");0!==t;){for(;g(t);)t=e.input.charCodeAt(++e.position);if(35===t){do{t=e.input.charCodeAt(++e.position)}while(0!==t&&!h(t));break}if(h(t))break;for(i=e.position;0!==t&&!m(t);)t=e.input.charCodeAt(++e.position);a.push(e.input.slice(i,e.position))}0!==t&&Y(e),l.call(L,o)?L[o](e,o,a):M(e,'unknown document directive "'+o+'"')}K(e,!0,-1),0===e.lineIndent&&45===e.input.charCodeAt(e.position)&&45===e.input.charCodeAt(e.position+1)&&45===e.input.charCodeAt(e.position+2)?(e.position+=3,K(e,!0,-1)):r&&j(e,"directives end mark is expected"),Q(e,e.lineIndent-1,4,!1,!0),K(e,!0,-1),e.checkLineBreaks&&c.test(e.input.slice(n,e.position))&&M(e,"non-ASCII line breaks are interpreted as content"),e.documents.push(e.result),e.position===e.lineStart&&R(e)?46===e.input.charCodeAt(e.position)&&(e.position+=3,K(e,!0,-1)):e.position<e.length-1&&j(e,"end of the stream or a document separator is expected")}function ee(e,t){t=t||{},0!==(e=String(e)).length&&(10!==e.charCodeAt(e.length-1)&&13!==e.charCodeAt(e.length-1)&&(e+="\n"),65279===e.charCodeAt(0)&&(e=e.slice(1)));var n=new T(e,t),r=e.indexOf("\0");for(-1!==r&&(n.position=r,j(n,"null byte is not allowed in input")),n.input+="\0";32===n.input.charCodeAt(n.position);)n.lineIndent+=1,n.position+=1;for(;n.position<n.length-1;)X(n);return n.documents}return G.loadAll=function(t,n,r){null!==n&&"object"===e(n)&&void 0===r&&(r=n,n=null);var i=ee(t,r);if("function"!=typeof n)return i;for(var o=0,a=i.length;o<a;o+=1)n(i[o])},G.load=function(e,t){var r=ee(e,t);if(0!==r.length){if(1===r.length)return r[0];throw new n("expected a single document in the stream, but found more")}},G}var ye,ve,be={};function Ae(){if(ye)return be;function e(t){return(e="function"==typeof Symbol&&"symbol"==typeof Symbol.iterator?function(e){return typeof e}:function(e){return e&&"function"==typeof Symbol&&e.constructor===Symbol&&e!==Symbol.prototype?"symbol":typeof e})(t)}ye=1;var t=V(),n=J(),r=ge(),i=Object.prototype.toString,o=Object.prototype.hasOwnProperty,a=65279,l={0:"\\0",7:"\\a",8:"\\b",9:"\\t",10:"\\n",11:"\\v",12:"\\f",13:"\\r",27:"\\e",34:'\\"',92:"\\\\",133:"\\N",160:"\\_",8232:"\\L",8233:"\\P"},u=["y","Y","yes","Yes","YES","on","On","ON","n","N","no","No","NO","off","Off","OFF"],c=/^[-+]?[0-9_]+(?::[0-9_]+)+(?:\.[0-9_]*)?$/;function s(e){var r,i,o=e.toString(16).toUpperCase();if(e<=255)r="x",i=2;else if(e<=65535)r="u",i=4;else{if(!(e<=4294967295))throw new n("code point within a string may not be greater than 0xFFFFFFFF");r="U",i=8}return"\\"+r+t.repeat("0",i-o.length)+o}function p(e){this.schema=e.schema||r,this.indent=Math.max(1,e.indent||2),this.noArrayIndent=e.noArrayIndent||!1,this.skipInvalid=e.skipInvalid||!1,this.flowLevel=t.isNothing(e.flowLevel)?-1:e.flowLevel,this.styleMap=function(e,t){if(null===t)return{};for(var n={},r=Object.keys(t),i=0,a=r.length;i<a;i+=1){var l=r[i],u=String(t[l]);"!!"===l.slice(0,2)&&(l="tag:yaml.org,2002:"+l.slice(2));var c=e.compiledTypeMap.fallback[l];c&&o.call(c.styleAliases,u)&&(u=c.styleAliases[u]),n[l]=u}return n}(this.schema,e.styles||null),this.sortKeys=e.sortKeys||!1,this.lineWidth=e.lineWidth||80,this.noRefs=e.noRefs||!1,this.noCompatMode=e.noCompatMode||!1,this.condenseFlow=e.condenseFlow||!1,this.quotingType='"'===e.quotingType?2:1,this.forceQuotes=e.forceQuotes||!1,this.replacer="function"==typeof e.replacer?e.replacer:null,this.implicitTypes=this.schema.compiledImplicit,this.explicitTypes=this.schema.compiledExplicit,this.tag=null,this.result="",this.duplicates=[],this.usedDuplicates=null}function f(e,n){for(var r=t.repeat(" ",n),i=0,o="",a=e.length;i<a;){var l=void 0,u=e.indexOf("\n",i);-1===u?(l=e.slice(i),i=a):(l=e.slice(i,u+1),i=u+1),l.length&&"\n"!==l&&(o+=r),o+=l}return o}function d(e,n){return"\n"+t.repeat(" ",e.indent*n)}function h(e){return 32===e||9===e}function g(e){return e>=32&&e<=126||e>=161&&e<=55295&&8232!==e&&8233!==e||e>=57344&&e<=65533&&e!==a||e>=65536&&e<=1114111}function m(e){return g(e)&&e!==a&&13!==e&&10!==e}function y(e,t,n){var r=m(e),i=r&&!h(e);return(n?r:r&&44!==e&&91!==e&&93!==e&&123!==e&&125!==e)&&35!==e&&!(58===t&&!i)||m(t)&&!h(t)&&35===e||58===t&&i}function v(e,t){var n,r=e.charCodeAt(t);return r>=55296&&r<=56319&&t+1<e.length&&(n=e.charCodeAt(t+1))>=56320&&n<=57343?1024*(r-55296)+n-56320+65536:r}function b(e){return/^\n* /.test(e)}function A(e,t,n,r,i,o,l,u){var c,s,p=0,f=null,d=!1,m=!1,A=-1!==r,k=-1,w=g(s=v(e,0))&&s!==a&&!h(s)&&45!==s&&63!==s&&58!==s&&44!==s&&91!==s&&93!==s&&123!==s&&125!==s&&35!==s&&38!==s&&42!==s&&33!==s&&124!==s&&61!==s&&62!==s&&39!==s&&34!==s&&37!==s&&64!==s&&96!==s&&function(e){return!h(e)&&58!==e}(v(e,e.length-1));if(t||l)for(c=0;c<e.length;p>=65536?c+=2:c++){if(!g(p=v(e,c)))return 5;w=w&&y(p,f,u),f=p}else{for(c=0;c<e.length;p>=65536?c+=2:c++){if(10===(p=v(e,c)))d=!0,A&&(m=m||c-k-1>r&&" "!==e[k+1],k=c);else if(!g(p))return 5;w=w&&y(p,f,u),f=p}m=m||A&&c-k-1>r&&" "!==e[k+1]}return d||m?n>9&&b(e)?5:l?2===o?5:2:m?4:3:!w||l||i(e)?2===o?5:2:1}function k(e,t,r,i,o){e.dump=function(){if(0===t.length)return 2===e.quotingType?'""':"''";if(!e.noCompatMode&&(-1!==u.indexOf(t)||c.test(t)))return 2===e.quotingType?'"'+t+'"':"'"+t+"'";var a=e.indent*Math.max(1,r),p=-1===e.lineWidth?-1:Math.max(Math.min(e.lineWidth,40),e.lineWidth-a),d=i||e.flowLevel>-1&&r>=e.flowLevel;switch(A(t,d,e.indent,p,function(t){return function(e,t){for(var n=0,r=e.implicitTypes.length;n<r;n+=1)if(e.implicitTypes[n].resolve(t))return!0;return!1}(e,t)},e.quotingType,e.forceQuotes&&!i,o)){case 1:return t;case 2:return"'"+t.replace(/'/g,"''")+"'";case 3:return"|"+w(t,e.indent)+x(f(t,a));case 4:return">"+w(t,e.indent)+x(f(function(e,t){var n,r,i=/(\n+)([^\n]*)/g,o=(l=e.indexOf("\n"),l=-1!==l?l:e.length,i.lastIndex=l,C(e.slice(0,l),t)),a="\n"===e[0]||" "===e[0];var l;for(;r=i.exec(e);){var u=r[1],c=r[2];n=" "===c[0],o+=u+(a||n||""===c?"":"\n")+C(c,t),a=n}return o}(t,p),a));case 5:return'"'+function(e){for(var t="",n=0,r=0;r<e.length;n>=65536?r+=2:r++){n=v(e,r);var i=l[n];!i&&g(n)?(t+=e[r],n>=65536&&(t+=e[r+1])):t+=i||s(n)}return t}(t)+'"';default:throw new n("impossible error: invalid scalar style")}}()}function w(e,t){var n=b(e)?String(t):"",r="\n"===e[e.length-1];return n+(r&&("\n"===e[e.length-2]||"\n"===e)?"+":r?"":"-")+"\n"}function x(e){return"\n"===e[e.length-1]?e.slice(0,-1):e}function C(e,t){if(""===e||" "===e[0])return e;for(var n,r,i=/ [^ ]/g,o=0,a=0,l=0,u="";n=i.exec(e);)(l=n.index)-o>t&&(r=a>o?a:l,u+="\n"+e.slice(o,r),o=r+1),a=l;return u+="\n",e.length-o>t&&a>o?u+=e.slice(o,a)+"\n"+e.slice(a+1):u+=e.slice(o),u.slice(1)}function S(e,t,n,r){for(var i="",o=e.tag,a=0,l=n.length;a<l;a+=1){var u=n[a];e.replacer&&(u=e.replacer.call(n,String(a),u)),(T(e,t+1,u,!0,!0,!1,!0)||void 0===u&&T(e,t+1,null,!0,!0,!1,!0))&&(r&&""===i||(i+=d(e,t)),e.dump&&10===e.dump.charCodeAt(0)?i+="-":i+="- ",i+=e.dump)}e.tag=o,e.dump=i||"[]"}function I(t,r,a){for(var l=a?t.explicitTypes:t.implicitTypes,u=0,c=l.length;u<c;u+=1){var s=l[u];if((s.instanceOf||s.predicate)&&(!s.instanceOf||"object"===e(r)&&r instanceof s.instanceOf)&&(!s.predicate||s.predicate(r))){if(a?s.multi&&s.representName?t.tag=s.representName(r):t.tag=s.tag:t.tag="?",s.represent){var p=t.styleMap[s.tag]||s.defaultStyle,f=void 0;if("[object Function]"===i.call(s.represent))f=s.represent(r,p);else{if(!o.call(s.represent,p))throw new n("!<"+s.tag+'> tag resolver accepts not "'+p+'" style');f=s.represent[p](r,p)}t.dump=f}return!0}}return!1}function T(e,t,r,o,a,l,u){e.tag=null,e.dump=r,I(e,r,!1)||I(e,r,!0);var c=i.call(e.dump),s=o;o&&(o=e.flowLevel<0||e.flowLevel>t);var p,f,h="[object Object]"===c||"[object Array]"===c;if(h&&(f=-1!==(p=e.duplicates.indexOf(r))),(null!==e.tag&&"?"!==e.tag||f||2!==e.indent&&t>0)&&(a=!1),f&&e.usedDuplicates[p])e.dump="*ref_"+p;else{if(h&&f&&!e.usedDuplicates[p]&&(e.usedDuplicates[p]=!0),"[object Object]"===c)o&&0!==Object.keys(e.dump).length?(!function(e,t,r,i){var o="",a=e.tag,l=Object.keys(r);if(!0===e.sortKeys)l.sort();else if("function"==typeof e.sortKeys)l.sort(e.sortKeys);else if(e.sortKeys)throw new n("sortKeys must be a boolean or a function");for(var u=0,c=l.length;u<c;u+=1){var s="";i&&""===o||(s+=d(e,t));var p=l[u],f=r[p];if(e.replacer&&(f=e.replacer.call(r,p,f)),T(e,t+1,p,!0,!0,!0)){var h=null!==e.tag&&"?"!==e.tag||e.dump&&e.dump.length>1024;h&&(e.dump&&10===e.dump.charCodeAt(0)?s+="?":s+="? "),s+=e.dump,h&&(s+=d(e,t)),T(e,t+1,f,!0,h)&&(e.dump&&10===e.dump.charCodeAt(0)?s+=":":s+=": ",o+=s+=e.dump)}}e.tag=a,e.dump=o||"{}"}(e,t,e.dump,a),f&&(e.dump="&ref_"+p+e.dump)):(!function(e,t,n){for(var r="",i=e.tag,o=Object.keys(n),a=0,l=o.length;a<l;a+=1){var u="";""!==r&&(u+=", "),e.condenseFlow&&(u+='"');var c=o[a],s=n[c];e.replacer&&(s=e.replacer.call(n,c,s)),T(e,t,c,!1,!1)&&(e.dump.length>1024&&(u+="? "),u+=e.dump+(e.condenseFlow?'"':"")+":"+(e.condenseFlow?"":" "),T(e,t,s,!1,!1)&&(r+=u+=e.dump))}e.tag=i,e.dump="{"+r+"}"}(e,t,e.dump),f&&(e.dump="&ref_"+p+" "+e.dump));else if("[object Array]"===c)o&&0!==e.dump.length?(e.noArrayIndent&&!u&&t>0?S(e,t-1,e.dump,a):S(e,t,e.dump,a),f&&(e.dump="&ref_"+p+e.dump)):(!function(e,t,n){for(var r="",i=e.tag,o=0,a=n.length;o<a;o+=1){var l=n[o];e.replacer&&(l=e.replacer.call(n,String(o),l)),(T(e,t,l,!1,!1)||void 0===l&&T(e,t,null,!1,!1))&&(""!==r&&(r+=","+(e.condenseFlow?"":" ")),r+=e.dump)}e.tag=i,e.dump="["+r+"]"}(e,t,e.dump),f&&(e.dump="&ref_"+p+" "+e.dump));else{if("[object String]"!==c){if("[object Undefined]"===c)return!1;if(e.skipInvalid)return!1;throw new n("unacceptable kind of an object to dump "+c)}"?"!==e.tag&&k(e,e.dump,t,l,s)}if(null!==e.tag&&"?"!==e.tag){var g=encodeURI("!"===e.tag[0]?e.tag.slice(1):e.tag).replace(/!/g,"%21");g="!"===e.tag[0]?"!"+g:"tag:yaml.org,2002:"===g.slice(0,18)?"!!"+g.slice(18):"!<"+g+">",e.dump=g+" "+e.dump}}return!0}function O(e,t){var n=[],r=[];j(e,n,r);for(var i=r.length,o=0;o<i;o+=1)t.duplicates.push(n[r[o]]);t.usedDuplicates=new Array(i)}function j(t,n,r){if(null!==t&&"object"===e(t)){var i=n.indexOf(t);if(-1!==i)-1===r.indexOf(i)&&r.push(i);else if(n.push(t),Array.isArray(t))for(var o=0,a=t.length;o<a;o+=1)j(t[o],n,r);else for(var l=Object.keys(t),u=0,c=l.length;u<c;u+=1)j(t[l[u]],n,r)}}return be.dump=function(e,t){var n=new p(t=t||{});n.noRefs||O(e,n);var r=e;return n.replacer&&(r=n.replacer.call({"":r},"",r)),T(n,0,r,!0,!0)?n.dump+"\n":""},be}var ke=t(function(){if(ve)return $;ve=1;var e=me(),t=Ae();function n(e,t){return function(){throw new Error("Function yaml."+e+" is removed in js-yaml 4. Use yaml."+t+" instead, which is now safe by default.")}}return $.Type=z(),$.Schema=Q(),$.FAILSAFE_SCHEMA=ne(),$.JSON_SCHEMA=le(),$.CORE_SCHEMA=ue(),$.DEFAULT_SCHEMA=ge(),$.load=e.load,$.loadAll=e.loadAll,$.dump=t.dump,$.YAMLException=J(),$.types={binary:pe(),float:ae(),map:te(),null:re(),pairs:de(),set:he(),timestamp:ce(),bool:ie(),int:oe(),merge:se(),omap:fe(),seq:ee(),str:X()},$.safeLoad=n("safeLoad","load"),$.safeLoadAll=n("safeLoadAll","loadAll"),$.safeDump=n("safeDump","dump"),$}()),we=ke.Type,xe=ke.Schema,Ce=ke.FAILSAFE_SCHEMA,Se=ke.JSON_SCHEMA,Ie=ke.CORE_SCHEMA,Te=ke.DEFAULT_SCHEMA,Oe=ke.load,je=ke.loadAll,Me=ke.dump,Fe=ke.YAMLException,Ee=ke.types,Ne=ke.safeLoad,Le=ke.safeLoadAll,_e=ke.safeDump;e.CORE_SCHEMA=Ie,e.DEFAULT_SCHEMA=Te,e.FAILSAFE_SCHEMA=Ce,e.JSON_SCHEMA=Se,e.Schema=xe,e.Type=we,e.YAMLException=Fe,e.default=ke,e.dump=Me,e.load=Oe,e.loadAll=je,e.safeDump=_e,e.safeLoad=Ne,e.safeLoadAll=Le,e.types=Ee,Object.defineProperty(e,"__esModule",{value:!0})});
+    return module.exports;
+})();
