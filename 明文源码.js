@@ -189,6 +189,28 @@ function withoutPeriodicTests(raw, target, env, defaultTemplate) {
     return raw;
 }
 
+// 模块内只复用静态常量、无流式状态的解码器和按绑定对象隔离的已完成结果。
+const wsDomainDecoder = new TextDecoder();
+const DEFAULT_subConverter = atob('U3ViQXBpLkNtbGlVc3NzUy5OZXQ=');
+const DEFAULT_subConfig = atob('aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0FDTDRTU1IvQUNMNFNTUi9tYXN0ZXIvQ2xhc2gvY29uZmlnL0FDTDRTU1JfT25saW5lX01pbmlfTXVsdGlNb2RlLmluaQ==');
+const defaultBan = Object.freeze([atob('c3BlZWQuY2xvdWRmbGFyZS5jb20=')]);
+const rotationCache = new WeakMap();
+function bytesView(data) {
+    return data instanceof Uint8Array ? data : ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+}
+function matchesUser(bytes, id) {
+    if (!id || id.length !== 36) return false;
+    let diff = 0;
+    for (let i=1,j=0; i<=16; ++i,j+=2) {
+        if (j===8 || j===13 || j===18 || j===23) ++j;
+        const a = id.charCodeAt(j), b = id.charCodeAt(j+1);
+        const high = a<=57 ? a-48 : (a|32)-87;
+        const low = b<=57 ? b-48 : (b|32)-87;
+        diff |= bytes[i] ^ ((high<<4) | low);
+    }
+    return diff === 0;
+}
 // 每个 HTTP 请求和每次 WebSocket 握手拥有独立上下文，供后续异步回调继续使用。
 // 保持所有旧的变量名，避免修改原有部署脚本和绑定。
 function createRequestWorker() {
@@ -196,8 +218,8 @@ function createRequestWorker() {
 let userID = 'kka';
 let proxyIP = 'cf.junkatz.com';
 //let sub = '';
-let subConverter = atob('U3ViQXBpLkNtbGlVc3NzUy5OZXQ=');
-let subConfig = atob('aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0FDTDRTU1IvQUNMNFNTUi9tYXN0ZXIvQ2xhc2gvY29uZmlnL0FDTDRTU1JfT25saW5lX01pbmlfTXVsdGlNb2RlLmluaQ==');
+let subConverter = DEFAULT_subConverter;
+let subConfig = DEFAULT_subConfig;
 let subProtocol = 'https';
 let subEmoji = 'true';
 let socks5Address = '';
@@ -234,7 +256,7 @@ let proxyIPPool = [];
 let path = '/?ed=2560';
 let 动态UUID = userID;
 let link = [];
-let banHosts = [atob('c3BlZWQuY2xvdWRmbGFyZS5jb20=')];
+let banHosts = defaultBan;
 let SCV = 'false';
 let allowInsecure = '&allowInsecure=1';
 
@@ -246,14 +268,14 @@ let code2SubscriptionURL = '';
 const worker = {
     async fetch(request, env, ctx) {
         try {
-            const UA = request.headers.get('User-Agent') || 'null';
-            const userAgent = UA.toLowerCase();
+            const upgradeHeader = (request.headers.get('Upgrade') || '').trim().toLowerCase();
+            const isWS = upgradeHeader === 'websocket';
             userID = env.UUID || env.uuid || env.PASSWORD || env.pswd || userID;
             if (env.KEY || env.TOKEN || (userID && !isValidUUID(userID))) {
                 动态UUID = env.KEY || env.TOKEN || userID;
                 有效时间 = Number(env.TIME) || 有效时间;
                 更新时间 = Number(env.UPTIME) || 更新时间;
-                const userIDs = await 生成动态UUID(动态UUID);
+                const userIDs = await 生成动态UUID(动态UUID, env);
                 userID = userIDs[0];
                 userIDLow = userIDs[1];
             } else 动态UUID = userID;
@@ -270,20 +292,8 @@ const worker = {
             // 读取到期时间配置
             expiryDate = env.EXPIRY_DATE || expiryDate;
 
-            // 计算 expire 时间戳（次日 00:00:00 北京时间）
-            if (expiryDate) {
-                // 将日期字符串解析为北京时间当天的 00:00:00
-                const beijingDateStr = expiryDate + "T00:00:00+08:00";
-                const beijingDate = new Date(beijingDateStr);
-                if (!isNaN(beijingDate.getTime())) {
-                    // 过期时刻 = 次日 00:00:00 北京时间
-                    const expireTimestamp = beijingDate.getTime() + 24 * 60 * 60 * 1000;
-                    expire = Math.floor(expireTimestamp / 1000);
-                }
-            }
-
-            // 调用 checkExpiry 获取详细状态（包含剩余天数显示）
-            const timeCheck = await checkExpiry(expiryDate ? 'fixed' : 'none', expiryDate, 0, 24, '', env);
+            // 每次请求按北京时间次日零点判断，使用同一次解析得到的截止时间。
+            const timeCheck = checkExpiry(expiryDate ? 'fixed' : 'none', expiryDate, 0, 24, '', env, isWS);
             if (!timeCheck.valid) {
                 return new Response(timeCheck.message, {
                     status: 403,
@@ -294,36 +304,49 @@ const worker = {
                 });
             }
             
+            const url = new URL(request.url);
+            const lowerPath = isWS ? url.pathname.toLowerCase() : '';
+            if (env.BAN) banHosts = 整理(env.BAN);
+            if (isWS) {
+                let selected = url.searchParams.get('proxyip');
+                if (selected === null) {
+                    if (lowerPath.includes('/proxyip=')) selected = lowerPath.split('/proxyip=')[1];
+                    else if (lowerPath.includes('/proxyip.')) selected = 'proxyip.' + lowerPath.split('/proxyip.')[1];
+                    else if (lowerPath.includes('/pyip=')) selected = lowerPath.split('/pyip=')[1];
+                    else if (lowerPath.includes('/ip=')) selected = lowerPath.split('/ip=')[1];
+                }
+                if (selected !== null) {
+                    proxyIP = selected;
+                    enableSocks = false;
+                    return handleWebSocket(request, env.WS_DIAG);
+                }
+            }
             proxyIP = env.PROXYIP || env.proxyip || proxyIP;
-            proxyIPs = await 整理(proxyIP);
+            proxyIPs = 整理(proxyIP);
             proxyIP = proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
             proxyIP = proxyIP ? proxyIP.toLowerCase() : request.cf.colo + '.PrOXYip.CMLiussss.NeT';
             socks5Address = env.HTTP || env.SOCKS5 || socks5Address;
-            socks5s = await 整理(socks5Address);
+            socks5s = 整理(socks5Address);
             socks5Address = socks5s[Math.floor(Math.random() * socks5s.length)];
             enableHttp = env.HTTP ? true : socks5Address.toLowerCase().includes('http://');
             socks5Address = socks5Address.split('//')[1] || socks5Address;
-            if (env.GO2SOCKS5) go2Socks5s = await 整理(env.GO2SOCKS5);
-            if (env.CFPORTS) httpsPorts = await 整理(env.CFPORTS);
-            if (env.BAN) banHosts = await 整理(env.BAN);
-            if (socks5Address) {
-                try {
-                    await socks5AddressParser(socks5Address);
-                    请求CF反代IP = env.RPROXYIP || 'false';
-                    enableSocks = true;
-                } catch (err) {
-                    let e = err;
-                    console.log(e.toString());
+            if (env.GO2SOCKS5) go2Socks5s = 整理(env.GO2SOCKS5);
+            if (!isWS) {
+                const UA = request.headers.get('User-Agent') || 'null';
+                const userAgent = UA.toLowerCase();
+                if (env.CFPORTS) httpsPorts = 整理(env.CFPORTS);
+                if (socks5Address) {
+                    try {
+                        socks5AddressParser(socks5Address);
+                        请求CF反代IP = env.RPROXYIP || 'false';
+                        enableSocks = true;
+                    } catch {
+                        请求CF反代IP = env.RPROXYIP || !proxyIP ? 'true' : 'false';
+                        enableSocks = false;
+                    }
+                } else {
                     请求CF反代IP = env.RPROXYIP || !proxyIP ? 'true' : 'false';
-                    enableSocks = false;
                 }
-            } else {
-                请求CF反代IP = env.RPROXYIP || !proxyIP ? 'true' : 'false';
-            }
-
-            const upgradeHeader = (request.headers.get('Upgrade') || '').trim().toLowerCase();
-            const url = new URL(request.url);
-            if (upgradeHeader !== 'websocket') {
                 const currentDate = new Date();
                 currentDate.setHours(0, 0, 0, 0);
                 const timestamp = Math.ceil(currentDate.getTime() / 1000);
@@ -338,11 +361,11 @@ const worker = {
 
                 const fakeHostName = `${fakeUserIDMD5.slice(6, 9)}.${fakeUserIDMD5.slice(13, 19)}`;
 
-                if (env.ADD) addresses = await 整理(env.ADD);
-                if (env.ADDAPI) addressesapi = await 整理(env.ADDAPI);
-                if (env.ADDNOTLS) addressesnotls = await 整理(env.ADDNOTLS);
-                if (env.ADDNOTLSAPI) addressesnotlsapi = await 整理(env.ADDNOTLSAPI);
-                if (env.ADDCSV) addressescsv = await 整理(env.ADDCSV);
+                if (env.ADD) addresses = 整理(env.ADD);
+                if (env.ADDAPI) addressesapi = 整理(env.ADDAPI);
+                if (env.ADDNOTLS) addressesnotls = 整理(env.ADDNOTLS);
+                if (env.ADDNOTLSAPI) addressesnotlsapi = 整理(env.ADDNOTLSAPI);
+                if (env.ADDCSV) addressescsv = 整理(env.ADDCSV);
                 DLS = Number(env.DLS) || DLS;
                 remarkIndex = Number(env.CSVREMARK) || remarkIndex;
                 BotToken = env.TGTOKEN || BotToken;
@@ -350,7 +373,7 @@ const worker = {
                 FileName = env.SUBNAME || FileName;
                 subEmoji = env.SUBEMOJI || env.EMOJI || subEmoji;
                 if (subEmoji == '0') subEmoji = 'false';
-                if (env.LINK) link = await 整理(env.LINK);
+                if (env.LINK) link = 整理(env.LINK);
                 let sub = env.SUB || '';
                 subConverter = env.SUBAPI || subConverter;
                 if (subConverter.includes("http://")) {
@@ -477,8 +500,8 @@ const worker = {
                 enableHttp = url.searchParams.get('http') ? true : enableHttp;
                 go2Socks5s = url.searchParams.has('globalproxy') ? ['all in'] : go2Socks5s;
 
-                if (url.pathname.toLowerCase().includes('/socks5=')) socks5Address = url.pathname.split('5=')[1];
-                else if (url.pathname.toLowerCase().includes('/socks://') || url.pathname.toLowerCase().includes('/socks5://') || url.pathname.toLowerCase().includes('/http://')) {
+                if (lowerPath.includes('/socks5=')) socks5Address = url.pathname.split('5=')[1];
+                else if (lowerPath.includes('/socks://') || lowerPath.includes('/socks5://') || lowerPath.includes('/http://')) {
                     enableHttp = url.pathname.includes('http://');
                     socks5Address = url.pathname.split('://')[1].split('#')[0];
                     if (socks5Address.includes('@')) {
@@ -493,7 +516,7 @@ const worker = {
 
                 if (socks5Address) {
                     try {
-                        await socks5AddressParser(socks5Address);
+                        socks5AddressParser(socks5Address);
                         enableSocks = true;
                     } catch (err) {
                         let e = err;
@@ -501,23 +524,6 @@ const worker = {
                         enableSocks = false;
                     }
                 } else {
-                    enableSocks = false;
-                }
-
-                if (url.searchParams.has('proxyip')) {
-                    proxyIP = url.searchParams.get('proxyip');
-                    enableSocks = false;
-                } else if (new RegExp('/proxyip=', 'i').test(url.pathname)) {
-                    proxyIP = url.pathname.toLowerCase().split('/proxyip=')[1];
-                    enableSocks = false;
-                } else if (new RegExp('/proxyip.', 'i').test(url.pathname)) {
-                    proxyIP = `proxyip.${url.pathname.toLowerCase().split("/proxyip.")[1]}`;
-                    enableSocks = false;
-                } else if (new RegExp('/pyip=', 'i').test(url.pathname)) {
-                    proxyIP = url.pathname.toLowerCase().split('/pyip=')[1];
-                    enableSocks = false;
-                } else if (new RegExp('/ip=', 'i').test(url.pathname)) {
-                    proxyIP = url.pathname.toLowerCase().split('/ip=')[1];
                     enableSocks = false;
                 }
 
@@ -540,7 +546,7 @@ const worker = {
  * @param {object} env 环境变量
  * @returns {object} {valid: boolean, message: string}
  */
-async function checkExpiry(mode, value, dailyStart, dailyEnd, firstUse, env) {
+function checkExpiry(mode, value, dailyStart, dailyEnd, firstUse, env, isWS) {
     const now = new Date();
     
     // 无限制模式
@@ -560,6 +566,7 @@ async function checkExpiry(mode, value, dailyStart, dailyEnd, firstUse, env) {
         // 过期时刻 = 次日 00:00:00 北京时间
         const expiryTime = beijingDate.getTime() + 24 * 60 * 60 * 1000;
         
+        expire = Math.floor(expiryTime / 1000);
         if (now.getTime() >= expiryTime) {
             const expiryStr = beijingDate.toLocaleDateString('zh-CN');
             return {
@@ -568,6 +575,7 @@ async function checkExpiry(mode, value, dailyStart, dailyEnd, firstUse, env) {
             };
         }
         
+        if (isWS) return { valid: true };
         const daysLeft = Math.ceil((expiryTime - now.getTime()) / (1000 * 60 * 60 * 24));
         return {
             valid: true,
@@ -640,7 +648,7 @@ function isValidUUID(uuid) {
 }
 
 
-async function socks5AddressParser(address) {
+function socks5AddressParser(address) {
     // 使用 "@" 分割地址，分为认证部分和服务器地址部分
     const lastAtIndex = address.lastIndexOf("@");
     let [latter, former] = lastAtIndex === -1 ? [address, undefined] : [address.substring(lastAtIndex + 1), address.substring(0, lastAtIndex)];
@@ -742,7 +750,7 @@ async function 双重哈希(文本) {
 
 
 async function 代理URL(代理网址, 目标网址) {
-    const 网址列表 = await 整理(代理网址);
+    const 网址列表 = 整理(代理网址);
     const 完整网址 = 网址列表[Math.floor(Math.random() * 网址列表.length)];
 
     // 解析目标 URL
@@ -837,7 +845,7 @@ async function 整理优选列表(api) {
                     // 验证当前apiUrl是否带有'proxyip=true'
                     if (api[index].includes('proxyip=true')) {
                         // 如果URL带有'proxyip=true'，则将内容添加到proxyIPPool
-                        proxyIPPool = proxyIPPool.concat((await 整理(content)).map(item => {
+                        proxyIPPool = proxyIPPool.concat((整理(content)).map(item => {
                             const baseItem = item.split('#')[0] || item;
                             if (baseItem.includes(':')) {
                                 const port = baseItem.split(':')[1];
@@ -862,7 +870,7 @@ async function 整理优选列表(api) {
         clearTimeout(timeout);
     }
 
-    const newAddressesapi = await 整理(newapi);
+    const newAddressesapi = 整理(newapi);
 
     // 返回处理后的结果
     return newAddressesapi;
@@ -1078,7 +1086,7 @@ function 生成本地订阅(host, UUID, noTLS, newAddressesapi, newAddressescsv,
 
 
 
-async function 整理(内容) {
+function 整理(内容) {
     // 将制表符、双引号、单引号和换行符都替换为逗号
     // 然后将连续的多个逗号替换为单个逗号
     var 替换后的内容 = 内容.replace(/[	"'\r\n]+/g, ',').replace(/,+/g, ',');
@@ -1128,7 +1136,7 @@ function isValidIPv4(address) {
 }
 
 
-function 生成动态UUID(密钥) {
+async function 生成动态UUID(密钥, env) {
     const 时区偏移 = 8; // 北京时间相对于UTC的时区偏移+8小时
     const 起始日期 = new Date(2007, 6, 7, 更新时间, 0, 0); // 固定起始日期为2007年7月7日的凌晨3点
     const 一周的毫秒数 = 1000 * 60 * 60 * 24 * 有效时间;
@@ -1150,17 +1158,13 @@ function 生成动态UUID(密钥) {
     }
 
     const 当前周数 = 获取当前周数(); // 获取当前周数
-    const 结束时间 = new Date(起始日期.getTime() + 当前周数 * 一周的毫秒数);
-
-    // 生成两个 UUID
-    const 当前UUIDPromise = 生成UUID(密钥 + 当前周数);
-    const 上一个UUIDPromise = 生成UUID(密钥 + (当前周数 - 1));
-
-    // 格式化到期时间
-    const 到期时间UTC = new Date(结束时间.getTime() - 时区偏移 * 60 * 60 * 1000); // UTC时间
-    const 到期时间字符串 = `到期时间(UTC): ${到期时间UTC.toISOString().slice(0, 19).replace('T', ' ')} (UTC+8): ${结束时间.toISOString().slice(0, 19).replace('T', ' ')}\n`;
-
-    return Promise.all([当前UUIDPromise, 上一个UUIDPromise, 到期时间字符串]);
+    // 周期边界和密钥每次重新比较。只保留该绑定中已完成的本期/上期 ID，不共享 Promise。
+    const entry = rotationCache.get(env);
+    if (entry && entry.period === 当前周数 && entry.key === 密钥 &&
+        entry.days === 有效时间 && entry.hour === 更新时间) return entry.ids;
+    const ids = await Promise.all([生成UUID(密钥 + 当前周数), 生成UUID(密钥 + (当前周数 - 1))]);
+    rotationCache.set(env, {period: 当前周数, key: 密钥, days: 有效时间, hour: 更新时间, ids});
+    return ids;
 }
 
 
@@ -3717,14 +3721,14 @@ async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _
         if (match) {
             sub = match[1];
         }
-        const subs = await 整理(sub);
+        const subs = 整理(sub);
         if (subs.length > 1) sub = subs[0];
     } else {
         if (env.KV) {
             await 迁移地址列表(env);
             const 优选地址列表 = await env.KV.get('ADD.txt');
             if (优选地址列表) {
-                const 优选地址数组 = await 整理(优选地址列表);
+                const 优选地址数组 = 整理(优选地址列表);
                 const 分类地址 = {
                     接口地址: new Set(),
                     链接地址: new Set(),
@@ -3755,7 +3759,7 @@ async function 生成配置信息(userID, hostName, sub, UA, 请求CF反代IP, _
                 const response = await fetch('https://raw.githubusercontent.com/cmliu/cmliu/main/CF-CIDR.txt');
                 if (response.ok) {
                     const data = await response.text();
-                    cfips = await 整理(data);
+                    cfips = 整理(data);
                 }
             } catch (error) {
                 console.log('获取 CF-CIDR 失败，使用默认值:', error);
@@ -5743,13 +5747,14 @@ function openShadowrocket(url) {
 }
 
 ////////////////////////////////////////////////socks5/http函数/////////////////////////////////////////////////////
-async function socks5Connect(targetHost, targetPort) {
-    const parsedSocks5Address = await socks5AddressParser(socks5Address);
+async function socks5Connect(targetHost, targetPort, trackProxy) {
+    const parsedSocks5Address = socks5AddressParser(socks5Address);
     const { username, password, hostname, port } = parsedSocks5Address;
     const sock = connect({
         hostname: hostname,
         port: port
     });
+    trackProxy(sock);
     await sock.opened;
     const w = sock.writable.getWriter();
     const r = sock.readable.getReader();
@@ -5771,14 +5776,15 @@ async function socks5Connect(targetHost, targetPort) {
     return sock;
 }
 
-async function httpConnect(addressRemote, portRemote) {
-    const parsedSocks5Address = await socks5AddressParser(socks5Address);
+async function httpConnect(addressRemote, portRemote, trackProxy) {
+    const parsedSocks5Address = socks5AddressParser(socks5Address);
     const { username, password, hostname, port } = parsedSocks5Address;
-    const sock = await connect({
+    const sock = connect({
         hostname: hostname,
         port: port
     });
 
+    trackProxy(sock);
     // 构建HTTP CONNECT请求
     let connectRequest = `CONNECT ${addressRemote}:${portRemote} HTTP/1.1\r\n`;
     connectRequest += `Host: ${addressRemote}:${portRemote}\r\n`;
@@ -5884,252 +5890,319 @@ async function httpConnect(addressRemote, portRemote) {
 // templateHost 仅表示与默认模板测试主机及端口相符，不能单独证明在测速。
 // stage 表示结束或出错时的处理进度。已有回包不等于整个应用请求成功。
 // 新增日志不写入 IP、域名、URL、UUID 或业务数据。平台本身的请求日志不受此开关影响。
-async function handleWebSocket(request, samplePercent) {
-    const [client, ws] = Object.values(new WebSocketPair());
-    // 显式指定二进制帧类型，以便在不同兼容性日期下使用相同的字节解析逻辑。
+// 一条 WebSocket 对应一个转发上下文，无全局套接字或跨连接的读写队列。
+function handleWebSocket(request, samplePercent) {
+    const pair = new WebSocketPair();
+    const client = pair[0], ws = pair[1];
     ws.binaryType = 'arraybuffer';
     ws.accept();
 
     const rate = Number(samplePercent);
-    const sampled = rate > 0 && rate <= 100 && Math.random() * 100 < rate;
-    const diag = sampled ? {
-        start: Date.now(), stage: '未收到数据', templateHost: false, done: false
-    } : null;
-    function finishDiag(reason) {
-        if (!diag || diag.done) return;
-        diag.done = true;
-        console.log('WS_DIAG ' + JSON.stringify({
-            stage: diag.stage, templateHost: diag.templateHost, reason,
-            durationMs: Date.now() - diag.start
-        }));
+    const diag = rate > 0 && rate <= 100 && Math.random() * 100 < rate
+        ? {start: Date.now(), stage: '未收到数据', templateHost: false} : null;
+    let stopped = false, connecting = null, socket = null, writer = null;
+    let dnsMode = false, dnsPartial = null, dnsAbort = null, sentReply = false;
+    let version = 0, headerPart = null;
+    let busy = false, head = 0, queuedBytes = 0;
+    const pending = [];
+
+    function disposeSocket(sock) {
+        if (!sock) return;
+        try { sock.close()?.catch(() => {}); } catch {}
+    }
+    function finish(reason) {
+        if (stopped) return;
+        stopped = true;
+        if (diag) {
+            console.log('WS_DIAG ' + JSON.stringify({
+                stage: diag.stage, templateHost: diag.templateHost, reason,
+                durationMs: Date.now() - diag.start
+            }));
+        }
+        pending.length = 0;
+        head = queuedBytes = 0;
+        headerPart = dnsPartial = null;
+        if (dnsAbort) dnsAbort.abort();
+        if (writer) {
+            try { writer.releaseLock(); } catch {}
+            writer = null;
+        }
+        disposeSocket(socket);
+        if (connecting !== socket) disposeSocket(connecting);
+        connecting = socket = null;
+        try { if (ws.readyState === 1 || ws.readyState === 2) ws.close(); } catch {}
     }
 
-    let remote = null,
-        udpWriter = null,
-        isDNS = false;
-
-    // 上游异常会取消输入流。之后仍可能收到 WS 关闭事件，不再重复关闭流。
-    let inboundFinished = false;
-    new ReadableStream({
-        cancel() {
-            inboundFinished = true;
-        },
-        start(ctrl) {
-            ws.addEventListener('message', e => {
-                if (!inboundFinished) ctrl.enqueue(e.data);
-            });
-            ws.addEventListener('close', () => {
-                finishDiag('WS关闭');
-                remote?.close()?.catch(() => {});
-                if (inboundFinished) return;
-                inboundFinished = true;
-                ctrl.close();
-            });
-            ws.addEventListener('error', () => {
-                finishDiag('WS错误');
-                remote?.close()?.catch(() => {});
-                if (inboundFinished) return;
-                inboundFinished = true;
-                ctrl.error();
-            });
-
-            const early = request.headers.get('sec-websocket-protocol');
-            if (early) {
-                try {
-                    ctrl.enqueue(Uint8Array.from(atob(early.replace(/-/g, '+').replace(/_/g, '/')),
-                        c => c.charCodeAt(0)).buffer);
-                } catch { }
+    // 仅在第一块前附加协议头，之后直接发送上游交付的二进制块。
+    async function download(sock) {
+        const reader = sock.readable.getReader();
+        try {
+            while (!stopped) {
+                const {done, value} = await reader.read();
+                if (stopped) return;
+                if (done) { finish('上游关闭'); return; }
+                if (ws.readyState !== 1) { finish('WS关闭'); return; }
+                if (sentReply) {
+                    ws.send(value);
+                } else {
+                    const first = new Uint8Array(value.byteLength + 2);
+                    first[0] = version;
+                    first.set(bytesView(value), 2);
+                    ws.send(first);
+                    sentReply = true;
+                    if (diag) diag.stage = '上游已回包';
+                }
             }
+        } catch { finish('上游中断'); }
+        finally { try { reader.releaseLock(); } catch {} }
+    }
+
+    // DNS 的两字节长度和正文都可能跨帧。只为残片分配缓冲，按序等待每个响应。
+    async function relayDNS(bytes) {
+        let pos = 0;
+        while (pos < bytes.byteLength && !stopped) {
+            let query;
+            if (!dnsPartial && bytes.length - pos >= 2) {
+                const size = (bytes[pos] << 8) | bytes[pos+1];
+                if (!size) { finish('DNS长度错误'); return; }
+                if (pos + size + 2 <= bytes.length) {
+                    query = bytes.subarray(pos+2, pos+2+size);
+                    pos += size + 2;
+                }
+            }
+            if (!query) {
+                if (!dnsPartial) dnsPartial = {hi: bytes[pos++], data: null, used: 0};
+                const part = dnsPartial;
+                if (!part.data) {
+                    if (pos === bytes.length) return;
+                    const size = (part.hi << 8) | bytes[pos++];
+                    if (!size) { finish('DNS长度错误'); return; }
+                    part.data = new Uint8Array(size);
+                }
+                const take = Math.min(part.data.length-part.used, bytes.length-pos);
+                part.data.set(bytes.subarray(pos, pos+take), part.used);
+                part.used += take;
+                pos += take;
+                if (part.used < part.data.length) return;
+                query = part.data;
+                dnsPartial = null;
+            }
+            let result;
+            try {
+                const response = await fetch('https://1.1.1.1/dns-query', {
+                    method: 'POST', headers: {'content-type':'application/dns-message'},
+                    body: query, signal: dnsAbort.signal
+                });
+                if (!response.ok) {
+                    if (diag) diag.stage = 'DNS返回错误状态';
+                    await response.body?.cancel();
+                    continue;
+                }
+                result = new Uint8Array(await response.arrayBuffer());
+            } catch {
+                if (diag) diag.stage = 'DNS请求失败';
+                continue;
+            }
+            if (stopped || ws.readyState !== 1) return;
+            if (!result.length || result.length > 65535) continue;
+            const prefix = sentReply ? 0 : 2;
+            const reply = new Uint8Array(prefix + 2 + result.length);
+            if (!sentReply) reply[0] = version;
+            reply[prefix] = result.length >>> 8;
+            reply[prefix+1] = result.length & 255;
+            reply.set(result, prefix+2);
+            ws.send(reply);
+            sentReply = true;
+            if (diag) diag.stage = 'DNS已回包';
         }
-    }).pipeTo(new WritableStream({
-        async write(data) {
-            // 在串行 write 里兼容仍投递 Blob 的环境，保持多帧先后顺序。
-            if (data instanceof Blob) data = await data.arrayBuffer();
-            if (isDNS) return udpWriter?.write(data);
-            if (remote) {
-                const w = remote.writable.getWriter();
-                await w.write(data);
-                w.releaseLock();
-                return;
-            }
+    }
 
-            if (diag) diag.stage = (typeof data === 'string') ? '文本帧' : '正在解析首帧';
-            if (data.byteLength < 24) {
-                if (diag) diag.stage = '数据不足24字节';
-                return;
-            }
-
-            // UUID验证 - 支持userID和userIDLow,匹配任意一个即通过
-            const uuidBytes = new Uint8Array(data.slice(1, 17));
-            const checkUUID = (uuid) => {
-                const hex = uuid.replace(/-/g, '');
-                for (let i = 0; i < 16; i++) {
-                    if (uuidBytes[i] !== parseInt(hex.substr(i * 2, 2), 16)) return false;
-                }
-                return true;
-            };
-            if (!checkUUID(userID) && !(userIDLow && checkUUID(userIDLow))) {
-                if (diag) diag.stage = 'UUID不匹配';
-                return;
-            }
-            if (diag) diag.stage = 'UUID匹配，正在解析请求头';
-
-            const view = new DataView(data);
-            const version = view.getUint8(0); // 提取版本号
-            const optLen = view.getUint8(17);
-            const cmd = view.getUint8(18 + optLen);
-            if (cmd !== 1 && cmd !== 2) return;
-
-            let pos = 19 + optLen;
-            const port = view.getUint16(pos);
-            const type = view.getUint8(pos + 2);
-            pos += 3;
-
-            let addr = '';
-            if (type === 1) {
-                addr =
-                    `${view.getUint8(pos)}.${view.getUint8(pos + 1)}.${view.getUint8(pos + 2)}.${view.getUint8(pos + 3)}`;
-                pos += 4;
-            } else if (type === 2) {
-                const len = view.getUint8(pos++);
-                addr = new TextDecoder().decode(data.slice(pos, pos + len));
-                pos += len;
-            } else if (type === 3) {
-                const ipv6 = [];
-                for (let i = 0; i < 8; i++, pos += 2) ipv6.push(view.getUint16(pos).toString(16));
-                addr = ipv6.join(':');
-            } else return;
-            if (diag) {
-                diag.templateHost = cmd === 1 && addr.toLowerCase() === 'www.gstatic.com' && port === 80;
-                diag.stage = banHosts.includes(addr) ? '目标受限' : '正在处理目标';
-            }
-            if (banHosts.includes(addr)) throw new Error(`黑名单关闭 TCP 出站连接 ${addr}`);
-            const header = new Uint8Array([version, 0]); // 使用提取的版本号
-            const payload = data.slice(pos);
-
-            // UDP DNS
-            if (cmd === 2) {
-                if (port !== 53) {
-                    if (diag) diag.stage = '不支持该UDP端口';
-                    return;
-                }
-                if (diag) diag.stage = 'DNS等待应答';
-                isDNS = true;
-                let sent = false;
-                const {
-                    readable,
-                    writable
-                } = new TransformStream({
-                    transform(chunk, ctrl) {
-                        for (let i = 0; i < chunk.byteLength;) {
-                            const len = new DataView(chunk.slice(i, i + 2)).getUint16(0);
-                            ctrl.enqueue(chunk.slice(i + 2, i + 2 + len));
-                            i += 2 + len;
-                        }
+    // 直连失败后只沿用已有的备用线路策略。客户端先断开时，取消等待且不再尝试备用线路。
+    async function openSocket(addr, port) {
+        const useProxy = enableSocks && go2Socks5s.some(pattern =>
+            pattern === 'all in' || pattern === '*' ||
+            new RegExp('^' + pattern.replace(/\*/g, '.*') + '$', 'i').test(addr));
+        if (!useProxy) {
+            let direct;
+            try {
+                direct = connecting = connect({hostname: addr, port});
+                direct.closed?.catch(() => {});
+                await direct.opened;
+                return direct;
+            } catch (err) {
+                if (stopped) return null;
+                disposeSocket(direct);
+                connecting = null;
+                if (!enableSocks) {
+                    let sock;
+                    let 反代IP地址 = proxyIP, 反代IP端口 = 443;
+                    if (proxyIP.includes(']:')) {
+                        反代IP端口 = parseInt(proxyIP.split(']:')[1]) || 反代IP端口;
+                        反代IP地址 = proxyIP.split(']:')[0] + "]" || 反代IP地址;
+                    } else if (proxyIP.split(':').length === 2) {
+                        反代IP端口 = parseInt(proxyIP.split(':')[1]) || 反代IP端口;
+                        反代IP地址 = proxyIP.split(':')[0] || 反代IP地址;
                     }
-                });
-
-                readable.pipeTo(new WritableStream({
-                    async write(query) {
-                        try {
-                            const resp = await fetch('https://1.1.1.1/dns-query', {
-                                method: 'POST',
-                                headers: {
-                                    'content-type': 'application/dns-message'
-                                },
-                                body: query
-                            });
-                            if (ws.readyState === 1) {
-                                const result = new Uint8Array(await resp
-                                    .arrayBuffer());
-                                ws.send(new Uint8Array([...(sent ? [] : header),
-                                result.length >> 8, result.length &
-                                0xff, ...result
-                                ]));
-                                if (diag) diag.stage = resp.ok ? 'DNS已回包' : 'DNS返回错误状态';
-                                sent = true;
-                            }
-                        } catch { }
+                    if (proxyIP.toLowerCase().includes('.tp')) 反代IP端口 = parseInt(proxyIP.toLowerCase().split('.tp')[1].split('.')[0]) || 反代IP端口;
+                    try {
+                        sock = connect({ hostname: 反代IP地址, port: 反代IP端口 });
+                    } catch {
+                        sock = connect({ hostname: atob('UFJPWFlJUC50cDEuMDkwMjI3Lnh5eg=='), port: 1 });
                     }
-                }));
-                udpWriter = writable.getWriter();
-                return udpWriter.write(payload);
-            }
-            async function useSocks5Pattern(address) {
-                if (go2Socks5s.includes(atob('YWxsIGlu')) || go2Socks5s.includes(atob('Kg=='))) return true;
-                return go2Socks5s.some(pattern => {
-                    let regexPattern = pattern.replace(/\*/g, '.*');
-                    let regex = new RegExp(`^${regexPattern}$`, 'i');
-                    return regex.test(address);
-                });
-            }
-            const 启用SOCKS5全局反代 = (go2Socks5s.length > 0 && enableSocks) ? await useSocks5Pattern(addr) : null;
-            // TCP连接
-            if (diag) diag.stage = '正在连接上游';
-            let sock = null;
-            if (启用SOCKS5全局反代) {
-                sock = enableHttp ? await httpConnect(addr, port) : await socks5Connect(addr, port);
-            } else {
-                try {
-                    sock = connect({ hostname: addr, port: port });
+                    connecting = sock;
+                    sock.closed?.catch(() => {});
                     await sock.opened;
-                } catch {
-                    if (enableSocks) {
-                        sock = enableHttp ? await httpConnect(addr, port) : await socks5Connect(addr, port);
-                    } else {
-                        let 反代IP地址 = proxyIP, 反代IP端口 = 443;
-                        if (proxyIP.includes(']:')) {
-                            反代IP端口 = parseInt(proxyIP.split(']:')[1]) || 反代IP端口;
-                            反代IP地址 = proxyIP.split(']:')[0] + "]" || 反代IP地址;
-                        } else if (proxyIP.split(':').length === 2) {
-                            反代IP端口 = parseInt(proxyIP.split(':')[1]) || 反代IP端口;
-                            反代IP地址 = proxyIP.split(':')[0] || 反代IP地址;
-                        }
-                        if (proxyIP.toLowerCase().includes('.tp')) 反代IP端口 = parseInt(proxyIP.toLowerCase().split('.tp')[1].split('.')[0]) || 反代IP端口;
-                        try {
-                            sock = connect({ hostname: 反代IP地址, port: 反代IP端口 });
-                        } catch {
-                            sock = connect({ hostname: atob('UFJPWFlJUC50cDEuMDkwMjI3Lnh5eg=='), port: 1 });
-                        }
-                    }
+                    return sock;
                 }
             }
-            await sock.opened;
-            if (!sock) return;
-
-            remote = sock;
-            if (diag) diag.stage = '上游已连接，尚未回包';
-            const w = sock.writable.getWriter();
-            await w.write(payload);
-            w.releaseLock();
-
-            let sent = false;
-            sock.readable.pipeTo(new WritableStream({
-                write(chunk) {
-                    if (ws.readyState === 1) {
-                        ws.send(sent ? chunk : new Uint8Array([...header, ...
-                            new Uint8Array(chunk)
-                        ]));
-                        if (diag && !sent) diag.stage = '上游已回包';
-                        sent = true;
-                    }
-                },
-                close: () => {
-                    finishDiag('上游关闭');
-                    if (ws.readyState === 1) ws.close();
-                },
-                abort: () => {
-                    finishDiag('上游中断');
-                    if (ws.readyState === 1) ws.close();
-                }
-            })).catch(() => finishDiag('上游流错误'));
         }
-    })).catch(() => finishDiag('请求处理错误'));
+        if (stopped) return null;
+        return enableHttp ? httpConnect(addr, port, trackProxy) : socks5Connect(addr, port, trackProxy);
+    }
+    function trackProxy(sock) {
+        sock.closed?.catch(() => {});
+        if (stopped) { disposeSocket(sock); throw new Error('WS关闭'); }
+        connecting = sock;
+    }
 
-    return new Response(null, {
-        status: 101,
-        webSocket: client
-    });
+    // 上限为 1 + 16 + 1 + 255 + 4 + 1 + 255 字节。除跨帧头外，尽可能沿用原缓冲区。
+    function incomplete(bytes) {
+        if (bytes.length > 533) { finish('首帧格式错误'); return; }
+        headerPart = bytes.slice();
+    }
+    async function startStream(data) {
+        if (diag) diag.stage = '正在解析首帧';
+        let bytes = bytesView(data);
+        if (headerPart) {
+            const joined = new Uint8Array(headerPart.length + bytes.length);
+            joined.set(headerPart);
+            joined.set(bytes, headerPart.length);
+            headerPart = null;
+            bytes = joined;
+        }
+        if (bytes.length < 24) {
+            if (diag) diag.stage = '数据不足24字节';
+            incomplete(bytes);
+            return;
+        }
+        if (!matchesUser(bytes, userID) && !(userIDLow && matchesUser(bytes, userIDLow))) {
+            if (diag) diag.stage = 'UUID不匹配';
+            finish('WS关闭');
+            return;
+        }
+        if (diag) diag.stage = 'UUID匹配，正在解析请求头';
+        version = bytes[0];
+        const commandAt = 18 + bytes[17];
+        if (commandAt + 4 > bytes.length) return incomplete(bytes);
+        const cmd = bytes[commandAt];
+        const port = (bytes[commandAt+1] << 8) | bytes[commandAt+2];
+        const type = bytes[commandAt+3];
+        if (cmd !== 1 && cmd !== 2) { finish('不支持该命令'); return; }
+        let pos = commandAt + 4, addr;
+        if (type === 1) {
+            if (pos+4 > bytes.length) return incomplete(bytes);
+            addr = bytes[pos]+'.'+bytes[pos+1]+'.'+bytes[pos+2]+'.'+bytes[pos+3];
+            pos += 4;
+        } else if (type === 2) {
+            if (pos >= bytes.length) return incomplete(bytes);
+            const length = bytes[pos++];
+            if (pos+length > bytes.length) return incomplete(bytes);
+            addr = wsDomainDecoder.decode(bytes.subarray(pos, pos+length));
+            pos += length;
+        } else if (type === 3) {
+            if (pos+16 > bytes.length) return incomplete(bytes);
+            const parts = [];
+            for (let i=0; i<8; ++i, pos+=2) parts.push(((bytes[pos] << 8)|bytes[pos+1]).toString(16));
+            addr = parts.join(':');
+        } else { finish('地址格式错误'); return; }
+        const banned = !addr || banHosts.includes(addr);
+        if (diag) {
+            diag.templateHost = cmd === 1 && addr.toLowerCase() === 'www.gstatic.com' && port === 80;
+            diag.stage = banned ? '目标受限' : '正在处理目标';
+        }
+        if (banned) { finish('请求处理错误'); return; }
+        const payload = bytes.subarray(pos);
+        if (cmd === 2) {
+            if (port !== 53) {
+                if (diag) diag.stage = '不支持该UDP端口';
+                finish('请求处理错误');
+                return;
+            }
+            if (diag) diag.stage = 'DNS等待应答';
+            dnsMode = true;
+            dnsAbort = new AbortController();
+            return relayDNS(payload);
+        }
+        if (diag) diag.stage = '正在连接上游';
+        const sock = await openSocket(addr, port);
+        if (stopped) {
+            if (sock && connecting === sock) disposeSocket(sock);
+            return;
+        }
+        if (!sock) { finish('请求处理错误'); return; }
+        socket = sock;
+        connecting = null;
+        if (diag) diag.stage = '上游已连接，尚未回包';
+        writer = sock.writable.getWriter();
+        if (payload.byteLength) await writer.write(payload);
+        if (!stopped) download(sock).catch(() => finish('上游流错误'));
+    }
+
+    // 只有一个写入协程，首包连接、Blob 解码、写入和 DNS 都串行，禁止并发抢锁或乱序。
+    async function pump(data) {
+        busy = true;
+        try {
+            for (;;) {
+                if (data instanceof Blob) data = await data.arrayBuffer();
+                if (stopped) return;
+                if (writer) await writer.write(data);
+                else if (dnsMode) await relayDNS(bytesView(data));
+                else await startStream(data);
+                if (stopped || head === pending.length) return;
+                data = pending[head];
+                pending[head++] = null;
+                queuedBytes -= data.byteLength ?? data.size;
+                if (head === pending.length) {
+                    head = pending.length = 0;
+                } else if (head > 256 && head*2 >= pending.length) {
+                    pending.splice(0, head);
+                    head = 0;
+                }
+            }
+        } catch { finish('请求处理错误'); }
+        finally { busy = false; }
+    }
+    function receive(data) {
+        if (stopped) return;
+        if (typeof data === 'string') {
+            if (diag) diag.stage = '文本帧';
+            finish('请求处理错误');
+            return;
+        }
+        const n = data.byteLength ?? data.size;
+        if (!n) return;
+        if (!busy) { pump(data); return; }
+        // 防止慢上游长期累积内存。仅统计仍在排队的帧，不限制连接累计流量。
+        if (queuedBytes + n > 8*1024*1024 || pending.length - head >= 4096) {
+            finish('上行待写数据过多');
+            return;
+        }
+        pending.push(data);
+        queuedBytes += n;
+    }
+    ws.addEventListener('message', e => receive(e.data));
+    ws.addEventListener('close', () => finish('WS关闭'));
+    ws.addEventListener('error', () => finish('WS错误'));
+    const early = request.headers.get('sec-websocket-protocol');
+    if (early) {
+        try {
+            const raw = atob(early.replace(/-/g, '+').replace(/_/g, '/'));
+            const frame = new Uint8Array(raw.length);
+            for (let i=0; i<raw.length; ++i) frame[i] = raw.charCodeAt(i);
+            receive(frame.buffer);
+        } catch {}
+    }
+    return new Response(null, {status: 101, webSocket: client});
 }
 
 return worker;
